@@ -1,0 +1,40 @@
+{
+  "id": "./",
+  "name": "KumarAmit Data Collection Tool",
+  "short_name": "KumarAmit",
+  "description": "Smart Research. Accurate Data. Better Analysis. Offline-first geographical field data collection, survey management, multi-category livestock surveys, statistical analysis, Excel and GIS export.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f4f6f4",
+  "theme_color": "#0f5c52",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "categories": ["education", "productivity", "utilities"]
+}

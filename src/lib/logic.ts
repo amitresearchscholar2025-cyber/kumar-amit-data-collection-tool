@@ -1,0 +1,320 @@
+import type { ConditionGroup, ConditionRule, QuestionDef } from '../types';
+
+export function evaluateRule(rule: ConditionRule, answers: Record<string, unknown>): boolean {
+  const rawVal = answers[rule.sourceVariable];
+  const target = rule.value;
+
+  switch (rule.operator) {
+    case 'is_empty':
+      return (
+        rawVal === undefined ||
+        rawVal === null ||
+        rawVal === '' ||
+        (Array.isArray(rawVal) && rawVal.length === 0)
+      );
+    case 'is_not_empty':
+      return !(
+        rawVal === undefined ||
+        rawVal === null ||
+        rawVal === '' ||
+        (Array.isArray(rawVal) && rawVal.length === 0)
+      );
+    case 'equals':
+      if (Array.isArray(rawVal)) return rawVal.map(String).includes(String(target));
+      return String(rawVal ?? '').trim().toLowerCase() === String(target ?? '').trim().toLowerCase();
+    case 'not_equals':
+      if (Array.isArray(rawVal)) return !rawVal.map(String).includes(String(target));
+      return String(rawVal ?? '').trim().toLowerCase() !== String(target ?? '').trim().toLowerCase();
+    case 'contains':
+      if (Array.isArray(rawVal)) {
+        return rawVal.some((v) => String(v).toLowerCase().includes(String(target).toLowerCase()));
+      }
+      return String(rawVal ?? '').toLowerCase().includes(String(target ?? '').toLowerCase());
+    case 'in': {
+      const list = Array.isArray(target)
+        ? target.map((v) => String(v).toLowerCase())
+        : String(target)
+            .split(',')
+            .map((v) => v.trim().toLowerCase());
+      if (Array.isArray(rawVal)) {
+        return rawVal.some((v) => list.includes(String(v).toLowerCase()));
+      }
+      return list.includes(String(rawVal ?? '').toLowerCase());
+    }
+    case 'greater_than':
+      return isNumeric(rawVal) && Number(rawVal) > Number(target);
+    case 'greater_or_equal':
+      return isNumeric(rawVal) && Number(rawVal) >= Number(target);
+    case 'less_than':
+      return isNumeric(rawVal) && Number(rawVal) < Number(target);
+    case 'less_or_equal':
+      return isNumeric(rawVal) && Number(rawVal) <= Number(target);
+    default:
+      return true;
+  }
+}
+
+export function evaluateCondition(
+  condition: ConditionGroup | undefined,
+  answers: Record<string, unknown>
+): boolean {
+  if (!condition || !condition.rules || condition.rules.length === 0) return true;
+  if (condition.logic === 'OR') {
+    return condition.rules.some((r) => evaluateRule(r, answers));
+  }
+  return condition.rules.every((r) => evaluateRule(r, answers));
+}
+
+export function isNumeric(val: unknown): boolean {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return false;
+  const n = Number(val);
+  return Number.isFinite(n);
+}
+
+/**
+ * Safe mathematical expression evaluator (no eval / no Function constructor).
+ * Supports {varName} placeholders, +, -, *, /, %, (), numbers, and SUM_REPEAT(groupKey, fieldName), COUNT_REPEAT(groupKey).
+ */
+export function evaluateFormula(
+  formula: string,
+  answers: Record<string, unknown>,
+  repeatingData?: Record<string, Array<Record<string, unknown>>>
+): number | string | null {
+  if (!formula || !formula.trim()) return null;
+
+  try {
+    // 1. Handle aggregate helpers for repeating groups
+    let expr = formula.replace(
+      /COUNT_REPEAT\(\s*([a-zA-Z0-9_]+)\s*\)/g,
+      (_m, key: string) => String((repeatingData?.[key] || []).length)
+    );
+    expr = expr.replace(
+      /SUM_REPEAT\(\s*([a-zA-Z0-9_]+)\s*,\s*([a-zA-Z0-9_]+)\s*\)/g,
+      (_m, key: string, field: string) => {
+        const rows = repeatingData?.[key] || [];
+        const total = rows.reduce((acc, row) => {
+          const v = row[field];
+          return acc + (isNumeric(v) ? Number(v) : 0);
+        }, 0);
+        return String(total);
+      }
+    );
+
+    // 2. Replace {variable} placeholders with numeric values
+    expr = expr.replace(/\{([a-zA-Z0-9_]+)\}/g, (_m, varName: string) => {
+      const val = answers[varName];
+      if (isNumeric(val)) return String(Number(val));
+      return '0';
+    });
+
+    // 3. Tokenize & safe recursive-descent arithmetic parser
+    if (!/^[0-9+\-*/().\s%]+$/.test(expr)) {
+      return null;
+    }
+
+    const result = parseArithmetic(expr);
+    if (!Number.isFinite(result)) return null;
+    return Math.round(result * 10000) / 10000;
+  } catch {
+    return null;
+  }
+}
+
+function parseArithmetic(input: string): number {
+  const tokens = input.match(/\d*\.?\d+|[+\-*/()%]/g) || [];
+  let pos = 0;
+
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr(): number {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = consume();
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parseFactor();
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = consume();
+      const right = parseFactor();
+      if (op === '*') left *= right;
+      else if (op === '/') left = right === 0 ? NaN : left / right;
+      else left = right === 0 ? NaN : left % right;
+    }
+    return left;
+  }
+
+  function parseFactor(): number {
+    const tok = peek();
+    if (tok === '-') {
+      consume();
+      return -parseFactor();
+    }
+    if (tok === '+') {
+      consume();
+      return parseFactor();
+    }
+    if (tok === '(') {
+      consume();
+      const val = parseExpr();
+      if (peek() === ')') consume();
+      return val;
+    }
+    consume();
+    return Number(tok);
+  }
+
+  const out = parseExpr();
+  return out;
+}
+
+/**
+ * Safe boolean consistency rule evaluator for Data Quality custom rules.
+ * Example: "owns_livestock == 'No' && total_livestock > 0"
+ */
+export function evaluateConsistencyExpression(
+  expression: string,
+  answers: Record<string, unknown>,
+  repeatingData?: Record<string, Array<Record<string, unknown>>>
+): boolean {
+  if (!expression.trim()) return false;
+  // Support splitting by || then &&
+  const orParts = expression.split('||').map((s) => s.trim());
+  return orParts.some((orPart) => {
+    const andParts = orPart.split('&&').map((s) => s.trim());
+    return andParts.every((clause) => evaluateSimpleClause(clause, answers, repeatingData));
+  });
+}
+
+function resolveOperand(
+  raw: string,
+  answers: Record<string, unknown>,
+  repeatingData?: Record<string, Array<Record<string, unknown>>>
+): unknown {
+  const s = raw.trim();
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    return s.slice(1, -1);
+  }
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === 'null' || s === 'undefined') return null;
+  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+  if (s.startsWith('COUNT_REPEAT(') || s.startsWith('SUM_REPEAT(')) {
+    return evaluateFormula(s, answers, repeatingData);
+  }
+  return answers[s];
+}
+
+function evaluateSimpleClause(
+  clause: string,
+  answers: Record<string, unknown>,
+  repeatingData?: Record<string, Array<Record<string, unknown>>>
+): boolean {
+  const m = clause.match(/^(.+?)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
+  if (!m) return false;
+  const left = resolveOperand(m[1], answers, repeatingData);
+  const op = m[2];
+  const right = resolveOperand(m[3], answers, repeatingData);
+
+  switch (op) {
+    case '==':
+      if (isNumeric(left) && isNumeric(right)) return Number(left) === Number(right);
+      return String(left ?? '').toLowerCase() === String(right ?? '').toLowerCase();
+    case '!=':
+      if (isNumeric(left) && isNumeric(right)) return Number(left) !== Number(right);
+      return String(left ?? '').toLowerCase() !== String(right ?? '').toLowerCase();
+    case '>':
+      return isNumeric(left) && isNumeric(right) && Number(left) > Number(right);
+    case '>=':
+      return isNumeric(left) && isNumeric(right) && Number(left) >= Number(right);
+    case '<':
+      return isNumeric(left) && isNumeric(right) && Number(left) < Number(right);
+    case '<=':
+      return isNumeric(left) && isNumeric(right) && Number(left) <= Number(right);
+    default:
+      return false;
+  }
+}
+
+export function validateQuestionValue(
+  question: QuestionDef,
+  value: unknown,
+  answers: Record<string, unknown>
+): string | null {
+  if (!evaluateCondition(question.condition, answers)) return null;
+  if (question.type === 'section_heading' || question.type === 'info_text') return null;
+
+  const isEmpty =
+    value === undefined ||
+    value === null ||
+    value === '' ||
+    (Array.isArray(value) && value.length === 0);
+
+  if (question.required && isEmpty) {
+    return question.validationMessage || `Required: ${question.label}`;
+  }
+  if (isEmpty) return null;
+
+  if (question.type === 'integer') {
+    const n = Number(value);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) {
+      return question.validationMessage || 'Please enter a whole number (integer).';
+    }
+    if (question.min !== undefined && n < question.min) {
+      return question.validationMessage || `Value must be at least ${question.min}.`;
+    }
+    if (question.max !== undefined && n > question.max) {
+      return question.validationMessage || `Value must be at most ${question.max}.`;
+    }
+  }
+
+  if (question.type === 'decimal') {
+    const n = Number(value);
+    if (!Number.isFinite(n)) {
+      return question.validationMessage || 'Please enter a valid decimal number.';
+    }
+    if (question.min !== undefined && n < question.min) {
+      return question.validationMessage || `Value must be at least ${question.min}.`;
+    }
+    if (question.max !== undefined && n > question.max) {
+      return question.validationMessage || `Value must be at most ${question.max}.`;
+    }
+  }
+
+  if (question.validationPattern && typeof value === 'string') {
+    try {
+      const re = new RegExp(question.validationPattern);
+      if (!re.test(value)) {
+        return question.validationMessage || 'Format does not match required pattern.';
+      }
+    } catch {
+      // Ignore malformed user regex
+    }
+  }
+
+  return null;
+}
+
+export function slugifyVariableName(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/[^a-z0-9\s_]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 48) || 'var_field';
+}
+
+export function formatLabel(
+  en: string,
+  hi: string | undefined,
+  mode: 'en' | 'hi' | 'both'
+): string {
+  if (mode === 'hi' && hi) return hi;
+  if (mode === 'both' && hi) return `${en} / ${hi}`;
+  return en;
+}

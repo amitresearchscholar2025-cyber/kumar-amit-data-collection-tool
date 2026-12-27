@@ -1,0 +1,423 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeCompositeIndex,
+  computeCorrelation,
+  computeCrossTab,
+  computeDescriptive,
+  computeFrequency,
+  computeIndependentTTest,
+  computeLinearRegression,
+  computeOneWayAnova,
+  computePairedTTest,
+} from '../lib/statistics';
+import {
+  evaluateCondition,
+  evaluateConsistencyExpression,
+  evaluateFormula,
+  validateQuestionValue,
+} from '../lib/logic';
+import { runDataQualityAudit } from '../lib/dataQuality';
+import {
+  generateCsvContent,
+  generateGeoJson,
+  generateResearchExcelWorkbook,
+} from '../lib/excelExport';
+import { hashSecret, sanitizeCsvCell, verifySecret } from '../lib/security';
+import { HIERARCHY_PRESETS } from '../data/presets';
+import { getBuiltInTemplates } from '../data/templates';
+import type { GeoUnit, ResearchProject, SurveyResponse } from '../types';
+
+describe('Statistical Analysis Engine (Verified Against Textbook Values)', () => {
+  it('computes accurate descriptive statistics keeping missing values separate from zero', () => {
+    const res = computeDescriptive([10, 20, 20, 30, 40, null, '', undefined], 'exclude')!;
+    expect(res.n).toBe(5);
+    expect(res.missing).toBe(3);
+    expect(res.mean).toBe(24);
+    expect(res.median).toBe(20);
+    expect(res.modes).toEqual([20]);
+    expect(res.sum).toBe(120);
+    expect(res.min).toBe(10);
+    expect(res.max).toBe(40);
+    expect(res.range).toBe(30);
+    expect(res.varianceSample).toBe(130);
+    expect(res.sdSample).toBeCloseTo(11.4018, 3);
+    expect(res.q1).toBe(20);
+    expect(res.q3).toBe(30);
+    expect(res.iqr).toBe(10);
+  });
+
+  it('computes frequency distribution with valid and cumulative percentages', () => {
+    const freq = computeFrequency(['Yes', 'Yes', 'Yes', 'No', null]);
+    expect(freq.total).toBe(5);
+    expect(freq.validCount).toBe(4);
+    expect(freq.missingCount).toBe(1);
+    expect(freq.rows[0].category).toBe('Yes');
+    expect(freq.rows[0].frequency).toBe(3);
+    expect(freq.rows[0].percentage).toBe(60);
+    expect(freq.rows[0].validPercentage).toBe(75);
+    expect(freq.rows[1].cumulativePercentage).toBe(100);
+  });
+
+  it('computes Cross-Tabulation and Pearson Chi-Square accurately', () => {
+    // Classic 2x2 table: (Yes,A)=30, (Yes,B)=10, (No,A)=10, (No,B)=30 => chiSq = 20, df=1, p < 0.0001
+    const rows: string[] = [];
+    const cols: string[] = [];
+    const push = (r: string, c: string, n: number) => { for (let i = 0; i < n; i++) { rows.push(r); cols.push(c); } };
+    push('Yes', 'A', 30); push('Yes', 'B', 10);
+    push('No', 'A', 10); push('No', 'B', 30);
+    const ct = computeCrossTab(rows, cols)!;
+    expect(ct.grandTotal).toBe(80);
+    expect(ct.df).toBe(1);
+    expect(ct.chiSquare).toBeCloseTo(20, 3);
+    expect(ct.pValue).toBeLessThan(0.0001);
+    expect(ct.cramersV).toBeCloseTo(0.5, 3);
+  });
+
+  it('computes exact Pearson r, Spearman rho, and OLS Linear Regression', () => {
+    const x = [1, 2, 3, 4, 5];
+    const y = [2, 4, 5, 4, 5];
+    const pearson = computeCorrelation(x, y, 'pearson');
+    expect(pearson.r).toBeCloseTo(0.7746, 3);
+    const spearman = computeCorrelation(x, y, 'spearman');
+    expect(spearman.r).toBeCloseTo(0.7379, 3);
+
+    // Zero variance guard (never fabricate significance!)
+    const zeroVar = computeCorrelation([5, 5, 5, 5], [1, 2, 3, 4], 'pearson');
+    expect(zeroVar.r).toBeNull();
+    expect(zeroVar.pValue).toBeNull();
+
+    const reg = computeLinearRegression([1, 2, 3, 4, 5], [3, 5, 7, 9, 11])!;
+    expect(reg.slope).toBeCloseTo(2, 4);
+    expect(reg.intercept).toBeCloseTo(1, 4);
+    expect(reg.rSquared).toBeCloseTo(1, 4);
+  });
+
+  it('computes Independent Welch T-Test, Paired T-Test, and One-Way ANOVA', () => {
+    const tInd = computeIndependentTTest([10, 12, 14, 16, 18], [20, 22, 24, 26, 28], 'A', 'B')!;
+    expect(tInd.meanDiff).toBe(-10);
+    expect(tInd.tStat).toBeCloseTo(-5, 3);
+    expect(tInd.pValue).toBeLessThan(0.01);
+
+    const tPair = computePairedTTest([10, 12, 15, 18, 20], [8, 10, 11, 15, 16])!;
+    // Differences: [2, 2, 4, 3, 4] => mean = 3.0, SD = 1.0, t = 3 / (1/sqrt(5)) = 6.7082
+    expect(tPair.meanDiff).toBeCloseTo(3.0, 3);
+    expect(tPair.tStat).toBeCloseTo(6.7082, 3);
+
+    const groups = new Map<string, number[]>([
+      ['Block1', [10, 12, 14]],
+      ['Block2', [20, 22, 24]],
+      ['Block3', [30, 32, 34]],
+    ]);
+    const anova = computeOneWayAnova(groups)!;
+    expect(anova.fStat).toBeCloseTo(75, 2);
+    expect(anova.dfBetween).toBe(2);
+    expect(anova.dfWithin).toBe(6);
+    expect(anova.pValue).toBeLessThan(0.001);
+  });
+
+  it('constructs weighted Composite Index and ranks units correctly', () => {
+    const ranked = computeCompositeIndex(
+      [
+        { unit: 'Village A', values: { income: 100, illiteracy: 10 } },
+        { unit: 'Village B', values: { income: 50, illiteracy: 50 } },
+        { unit: 'Village C', values: { income: 0, illiteracy: 90 } },
+      ],
+      [
+        { key: 'income', weight: 1, direction: 'positive' },
+        { key: 'illiteracy', weight: 1, direction: 'negative' },
+      ],
+      'minmax'
+    );
+    expect(ranked[0].unit).toBe('Village A');
+    expect(ranked[0].compositeIndex).toBe(1);
+    expect(ranked[0].rank).toBe(1);
+    expect(ranked[2].unit).toBe('Village C');
+    expect(ranked[2].compositeIndex).toBe(0);
+  });
+});
+
+describe('Conditional Logic, Formulas & Validation', () => {
+  it('evaluates conditional visibility rules accurately', () => {
+    const cond = {
+      logic: 'AND' as const,
+      rules: [{ sourceVariable: 'owns_livestock', operator: 'equals' as const, value: 'Yes' }],
+    };
+    expect(evaluateCondition(cond, { owns_livestock: 'Yes' })).toBe(true);
+    expect(evaluateCondition(cond, { owns_livestock: 'No' })).toBe(false);
+  });
+
+  it('safely evaluates arithmetic and repeating-group formulas without eval', () => {
+    const ans = { irrigated_land_ha: 2.5, rainfed_land_ha: 1.25 };
+    const rep = { Livestock_Records: [{ count: 3 }, { count: 2 }, { count: 5 }] };
+    expect(evaluateFormula('{irrigated_land_ha} + {rainfed_land_ha}', ans, rep)).toBe(3.75);
+    expect(evaluateFormula('SUM_REPEAT(Livestock_Records, count)', ans, rep)).toBe(10);
+    expect(evaluateFormula('COUNT_REPEAT(Livestock_Records)', ans, rep)).toBe(3);
+    expect(evaluateFormula('alert(1)', ans, rep)).toBeNull();
+  });
+
+  it('detects cross-variable consistency rule violations', () => {
+    const expr = "owns_livestock == 'No' && total_livestock > 0";
+    expect(evaluateConsistencyExpression(expr, { owns_livestock: 'No', total_livestock: 5 })).toBe(true);
+    expect(evaluateConsistencyExpression(expr, { owns_livestock: 'Yes', total_livestock: 5 })).toBe(false);
+  });
+
+  it('validates numeric bounds and required fields', () => {
+    const q = {
+      id: 'q1', sectionId: 's1', order: 0, type: 'integer' as const,
+      variableName: 'age', label: 'Age', required: true, min: 0, max: 120,
+    };
+    expect(validateQuestionValue(q, '', {})).toBeTruthy();
+    expect(validateQuestionValue(q, 250, {})).toBeTruthy();
+    expect(validateQuestionValue(q, 45, {})).toBeNull();
+  });
+});
+
+describe('500-Record Data Quality, Multi-Sheet Excel Export & QGIS GeoJSON', () => {
+  it('audits 500 synthetic records and exports all 14+ Excel sheets & GeoJSON', () => {
+    const tpl = getBuiltInTemplates()[0]; // Household Survey
+    const project: ResearchProject = {
+      id: 'proj_test',
+      code: 'TST-500',
+      title: '500 Record Verification Project',
+      topic: 'QA Test',
+      objectives: '', researchQuestions: '', studyArea: 'Test District',
+      methodology: 'Synthetic', researchPeriod: '2026', dataCollectionPeriod: '2026',
+      dataType: 'primary', samplingTechnique: 'simple_random', targetSampleSize: 500,
+      description: '', status: 'active', gpsEnabled: true, anonymizeByDefault: false,
+      defaultLanguage: 'both', hierarchyLevels: HIERARCHY_PRESETS.indian_admin.levels,
+      createdBy: 'owner', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+    const geoUnits: GeoUnit[] = [
+      { id: 'b1', projectId: 'proj_test', levelId: 'block', levelOrder: 4, parentId: null, code: 'BL-1', name: 'Block Alpha', assignedInvestigatorIds: [], createdAt: '', updatedAt: '' },
+      { id: 'v1', projectId: 'proj_test', levelId: 'village', levelOrder: 6, parentId: 'b1', code: 'VL-1', name: 'Village One', lat: 26.8, lng: 80.9, assignedInvestigatorIds: [], createdAt: '', updatedAt: '' },
+    ];
+
+    const responses: SurveyResponse[] = Array.from({ length: 500 }, (_, i) => ({
+      id: `r_${i}`,
+      projectId: 'proj_test',
+      surveyId: `SV-${String(i + 1).padStart(4, '0')}`,
+      respondentId: i === 5 ? 'RP-0001' : `RP-${String(i + 1).padStart(4, '0')}`,
+      householdId: `HH-${String(i + 1).padStart(4, '0')}`,
+      questionnaireId: tpl.questionnaire.id,
+      questionnaireVersionId: tpl.version.id,
+      versionNumber: 1,
+      geoPath: {
+        block: { levelId: 'block', levelName: 'Development Block', unitId: 'b1', code: 'BL-1', name: 'Block Alpha' },
+        village: { levelId: 'village', levelName: 'Village', unitId: 'v1', code: 'VL-1', name: 'Village One' },
+      },
+      primaryGeoUnitId: 'v1',
+      surveyDate: '2026-12-01',
+      surveyTime: '10:00',
+      startedAt: '2026-12-01T09:50:00Z',
+      submittedAt: '2026-12-01T10:00:00Z',
+      durationSeconds: i === 2 ? 12 : 300,
+      investigatorId: 'inv1',
+      investigatorName: 'Investigator One',
+      createdBy: 'inv1',
+      lat: 26.8 + (i % 10) * 0.001,
+      lng: 80.9 + (i % 10) * 0.001,
+      accuracy: 6.5,
+      answers: {
+        respondent_name: `Person ${i + 1}`,
+        respondent_age: i === 3 ? 250 : 25 + (i % 45),
+        gender: i % 2 === 0 ? 'Male' : 'Female',
+        household_size: 4,
+        primary_occupation: 'Cultivation',
+        annual_income: 50000 + i * 200,
+        owns_livestock: i === 4 ? 'No' : 'Yes',
+        total_livestock: i === 4 ? 5 : 3,
+      },
+      repeatingData: {
+        Household_Members: [{ member_name: `Member ${i}`, relation: 'head', member_age: 35 }],
+        Livestock_Records: i === 4 ? [] : [{ animal_type: 'buffalo', count: 3, breed: 'Murrah' }],
+      },
+      attachments: [],
+      status: 'approved',
+      syncStatus: 'local',
+      syncVersion: 1,
+      isSyntheticTest: true,
+      updatedAt: '2026-12-01T10:00:00Z',
+    }));
+
+    const vMap = new Map([[tpl.version.id, tpl.version]]);
+    const qa = runDataQualityAudit('proj_test', responses, vMap);
+    expect(qa.totalRecords).toBe(500);
+    expect(qa.duplicateRespondents).toBe(1);
+    expect(qa.issues.some((i) => i.ruleType === 'out_of_range' && i.currentValue === 250)).toBe(true);
+    expect(qa.issues.some((i) => i.ruleType === 'inconsistent_answer')).toBe(true);
+    expect(qa.issues.some((i) => i.ruleType === 'fast_submission')).toBe(true);
+
+    // Excel workbook verification (all 14 sheets + linked repeating sheets)
+    const { workbook } = generateResearchExcelWorkbook({
+      project,
+      responses,
+      geoUnits,
+      versions: [tpl.version],
+      anonymize: true,
+    });
+    expect(workbook.SheetNames).toContain('Raw_Data');
+    expect(workbook.SheetNames).toContain('Cleaned_Data');
+    expect(workbook.SheetNames).toContain('Geographical_Information');
+    expect(workbook.SheetNames).toContain('Block_Wise_Summary');
+    expect(workbook.SheetNames).toContain('Village_Wise_Summary');
+    expect(workbook.SheetNames).toContain('Frequency_Distribution');
+    expect(workbook.SheetNames).toContain('Descriptive_Statistics');
+    expect(workbook.SheetNames).toContain('Cross_Tabulation');
+    expect(workbook.SheetNames).toContain('Statistical_Analysis');
+    expect(workbook.SheetNames).toContain('Charts');
+    expect(workbook.SheetNames).toContain('Codebook');
+    expect(workbook.SheetNames).toContain('Data_Quality_Report');
+    expect(workbook.SheetNames).toContain('Sampling_Summary');
+    expect(workbook.SheetNames).toContain('Investigator_Summary');
+    expect(workbook.SheetNames).toContain('Household_Members');
+    expect(workbook.SheetNames).toContain('Livestock_Records');
+
+    // CSV anonymization & injection check
+    const csv = generateCsvContent(project, responses.slice(0, 5), [tpl.version], true);
+    expect(csv).not.toContain('Person 1');
+    expect(csv).toContain('ANON-');
+
+    // GeoJSON RFC 7946 [lng, lat] order check
+    const gj = generateGeoJson(project, responses.slice(0, 5), [tpl.version], false);
+    expect(gj.type).toBe('FeatureCollection');
+    expect(gj.features.length).toBe(5);
+    expect(gj.features[0].geometry.coordinates).toEqual([80.9, 26.8]);
+  });
+});
+
+describe('Security Utilities', () => {
+  it('hashes and verifies secrets with PBKDF2-SHA256', async () => {
+    const { hash, salt } = await hashSecret('MyPhdSecret2026!');
+    expect(hash).not.toContain('MyPhdSecret2026!');
+    expect(await verifySecret('MyPhdSecret2026!', hash, salt)).toBe(true);
+    expect(await verifySecret('WrongPassword', hash, salt)).toBe(false);
+  });
+
+  it('sanitizes CSV formula injection payloads', () => {
+    expect(sanitizeCsvCell('=SUM(A1:A10)')).toBe("'=SUM(A1:A10)");
+    expect(sanitizeCsvCell('+cmd|calc')).toBe("'+cmd|calc");
+    expect(sanitizeCsvCell('Normal Value')).toBe('Normal Value');
+  });
+});
+
+describe('Multi-Category Livestock System & 9-Sheet Excel Export', () => {
+  it('supports simultaneous categories (H001: Cow 3, Buffalo 5, Calf 2, Heifer 1, Goat 7, Sheep 4) with double-counting protection', async () => {
+    const { computeLivestockSummary, convertLegacyRepeatToLivestockRecords } = await import('../lib/livestock');
+    const base = {
+      projectId: 'p1', responseId: 'r1', surveyId: 'SV-1', householdId: 'H001', respondentId: 'RP-1',
+      blockId: 'b1', blockCode: 'BL1', blockName: 'Mohanlalganj',
+      villageId: 'v1', villageCode: 'VL1', villageName: 'Rampur',
+      entryMode: 'aggregate' as const, createdAt: '', updatedAt: '',
+    };
+    const records = [
+      { ...base, id: 'l1', categoryId: 'lcat_cow', categoryCode: 'cow', categoryName: 'Cow', totalCount: 3, maleCount: 0, femaleCount: 3, indigenousCount: 2, crossbredCount: 1, dailyMilkLiters: 18 },
+      { ...base, id: 'l2', categoryId: 'lcat_buffalo', categoryCode: 'buffalo', categoryName: 'Buffalo', totalCount: 5, maleCount: 1, femaleCount: 4, indigenousCount: 4, crossbredCount: 1, dailyMilkLiters: 34 },
+      { ...base, id: 'l3', categoryId: 'lcat_calf', categoryCode: 'calf', categoryName: 'Calf', totalCount: 2, maleCount: 1, femaleCount: 1, indigenousCount: 2, crossbredCount: 0 },
+      { ...base, id: 'l4', categoryId: 'lcat_heifer', categoryCode: 'heifer', categoryName: 'Heifer', totalCount: 1, maleCount: 0, femaleCount: 1, indigenousCount: 1, crossbredCount: 0 },
+      { ...base, id: 'l5', categoryId: 'lcat_goat', categoryCode: 'goat', categoryName: 'Goat', totalCount: 7, maleCount: 2, femaleCount: 5, indigenousCount: 7, crossbredCount: 0 },
+      { ...base, id: 'l6', categoryId: 'lcat_sheep', categoryCode: 'sheep', categoryName: 'Sheep', totalCount: 4, maleCount: 1, femaleCount: 3, indigenousCount: 4, crossbredCount: 0 },
+    ];
+
+    // Mode 1: Separate categories (3+5+2+1+7+4 = 22)
+    const sep = computeLivestockSummary(records, 'separate_categories');
+    expect(sep.totalLivestock).toBe(22);
+    expect(sep.totalCows).toBe(3);
+    expect(sep.totalBuffaloes).toBe(5);
+    expect(sep.totalCalves).toBe(2);
+    expect(sep.totalHeifers).toBe(1);
+    expect(sep.totalGoats).toBe(7);
+    expect(sep.totalSheep).toBe(4);
+    expect(sep.totalMale).toBe(5);
+    expect(sep.totalFemale).toBe(17);
+    expect(sep.totalDailyMilkLiters).toBe(52);
+    expect(sep.excludedYoungCount).toBe(0);
+    expect(sep.warnings).toHaveLength(0);
+
+    // Mode 2: Calves & Heifers already counted inside Cow/Buffalo totals (3+5+7+4 = 19, no double-count!)
+    const noDup = computeLivestockSummary(records, 'young_inside_parent');
+    expect(noDup.totalLivestock).toBe(19);
+    expect(noDup.excludedYoungCount).toBe(3);
+    expect(noDup.rawSumAllCategories).toBe(22);
+
+    // Validation warning when Male + Female > Total
+    const bad = computeLivestockSummary([{ ...records[0], maleCount: 2, femaleCount: 3, totalCount: 3 }], 'separate_categories');
+    expect(bad.warnings.length).toBeGreaterThan(0);
+
+    // Legacy repeat conversion preserves data
+    const migrated = convertLegacyRepeatToLivestockRecords(
+      [{ animal_type: 'buffalo', count: 4, breed: 'Murrah', daily_milk_liters: 20 }],
+      { projectId: 'p1', responseId: 'r_old', surveyId: 'SV-OLD', householdId: 'HH-OLD', respondentId: 'RP-OLD' }
+    );
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0].categoryCode).toBe('buffalo');
+    expect(migrated[0].totalCount).toBe(4);
+
+    // All 9 dedicated Livestock Excel sheets + Individual_Animal_Records verification
+    const tpl = getBuiltInTemplates()[0];
+    const proj: ResearchProject = {
+      id: 'p1', code: 'LV-TEST', title: 'Livestock Test', topic: '', objectives: '', researchQuestions: '',
+      studyArea: '', methodology: '', researchPeriod: '', dataCollectionPeriod: '', dataType: 'primary',
+      samplingTechnique: 'purposive', targetSampleSize: 10, description: '', status: 'active',
+      gpsEnabled: false, anonymizeByDefault: false, defaultLanguage: 'both',
+      hierarchyLevels: HIERARCHY_PRESETS.indian_admin.levels, createdBy: 'u1', createdAt: '', updatedAt: '',
+    };
+    const resp: SurveyResponse = {
+      id: 'r1', projectId: 'p1', surveyId: 'SV-1', respondentId: 'RP-1', householdId: 'H001',
+      questionnaireId: tpl.questionnaire.id, questionnaireVersionId: tpl.version.id, versionNumber: 1,
+      geoPath: {
+        block: { levelId: 'block', levelName: 'Development Block', unitId: 'b1', code: 'BL1', name: 'Mohanlalganj' },
+        village: { levelId: 'village', levelName: 'Village', unitId: 'v1', code: 'VL1', name: 'Rampur' },
+      },
+      surveyDate: '2026-12-27', surveyTime: '10:00', startedAt: '', investigatorId: 'u1', investigatorName: 'Amit',
+      createdBy: 'u1', answers: { owns_livestock: 'Yes', livestock_counting_method: 'young_inside_parent', total_livestock: 19 },
+      repeatingData: {}, attachments: [], status: 'approved', syncStatus: 'local', syncVersion: 1, updatedAt: '',
+    };
+    const { workbook } = generateResearchExcelWorkbook({
+      project: proj,
+      responses: [resp],
+      geoUnits: [],
+      versions: [tpl.version],
+      livestockRecords: records,
+      individualAnimals: [{
+        id: 'a1', projectId: 'p1', responseId: 'r1', livestockRecordId: 'l1', surveyId: 'SV-1',
+        householdId: 'H001', respondentId: 'RP-1', categoryCode: 'cow', categoryName: 'Cow',
+        animalTag: 'H001-C1', sex: 'female', breedType: 'indigenous', breedName: 'Sahiwal',
+        dailyMilkLiters: 9, createdAt: '', updatedAt: '',
+      }],
+    });
+    for (const sheet of [
+      'Household_Livestock_Summary',
+      'Cow_Details',
+      'Buffalo_Details',
+      'Goat_Details',
+      'Sheep_Details',
+      'Other_Livestock',
+      'Total_Livestock_By_Household',
+      'Block_Wise_Livestock',
+      'Village_Wise_Livestock',
+      'Individual_Animal_Records',
+    ]) {
+      expect(workbook.SheetNames).toContain(sheet);
+    }
+
+    // Verify Excel row values directly (no double-counting in Household_Livestock_Summary!)
+    const XLSX = await import('xlsx');
+    const summaryJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Household_Livestock_Summary);
+    expect(summaryJson[0].Household_ID).toBe('H001');
+    expect(summaryJson[0].Cows).toBe(3);
+    expect(summaryJson[0].Buffaloes).toBe(5);
+    expect(summaryJson[0].Goats).toBe(7);
+    expect(summaryJson[0].Sheep).toBe(4);
+    expect(summaryJson[0].Total_Livestock).toBe(19);
+    expect(summaryJson[0].Excluded_Young_Subset).toBe(3);
+
+    // Category filter check (only cow & goat exported)
+    const filteredWb = generateResearchExcelWorkbook({
+      project: proj, responses: [resp], geoUnits: [], versions: [tpl.version],
+      livestockRecords: records, selectedLivestockCategories: ['cow', 'goat'],
+    });
+    const buffRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(filteredWb.workbook.Sheets.Buffalo_Details);
+    expect(buffRows[0].Note).toContain('No records');
+  });
+});
+
