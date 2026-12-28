@@ -421,3 +421,88 @@ describe('Multi-Category Livestock System & 9-Sheet Excel Export', () => {
   });
 });
 
+describe('Master Upgrade: Prompt Generator & Document Converter', () => {
+  it('generates Sitapur Hindi Livestock questionnaire with unique variables and conditional logic', async () => {
+    const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
+    const prompt =
+      'मुझे सीतापुर जिले में ग्रामीण पशुपालन एवं ग्रामीण विकास के अध्ययन के लिए एक वैज्ञानिक प्रश्नावली तैयार करनी है। इसमें परिवार की सामाजिक-आर्थिक स्थिति, गाय, भैंस, बकरी, पशुओं की संख्या, दुग्ध उत्पादन, पशुपालन से आय, पशु चिकित्सा सुविधाएँ, सरकारी योजनाएँ और ग्रामीण आजीविका से संबंधित प्रश्न शामिल हों।';
+    const draft = generateQuestionnaireFromPrompt(prompt);
+    expect(draft.sections.length).toBeGreaterThanOrEqual(3);
+    expect(draft.questions.length).toBeGreaterThanOrEqual(15);
+    expect(draft.studyAreaDetected).toContain('सीतापुर');
+    const vars = draft.questions.map((q) => q.variableName);
+    expect(new Set(vars).size).toBe(vars.length);
+    expect(draft.questions.some((q) => Boolean(q.condition))).toBe(true);
+    expect(draft.questions.some((q) => q.type === 'livestock_records')).toBe(true);
+  });
+
+  it('converts pasted Hindi/English questionnaire verbatim preserving wording and marking reviewRequired', async () => {
+    const { parseRawTextToQuestionnaire } = await import('../lib/documentConverter');
+    const raw = [
+      'Sitapur Rural Livestock Survey',
+      'Section 1: Household Profile',
+      '1. क्या परिवार के पास पशुधन है? (हाँ / नहीं)',
+      'a) हाँ',
+      'b) नहीं',
+      '2. कुल दुग्ध उत्पादन (लीटर प्रतिदिन):',
+      '3. Daily milk yield (liters):',
+      '4. Select all animals owned:',
+      '[ ] Cow',
+      '[ ] Buffalo',
+      '[ ] Goat',
+      'Miscellaneous unnumbered note line',
+    ].join('\n');
+    const res = parseRawTextToQuestionnaire(
+      raw,
+      'sitapur_survey.txt',
+      'paste',
+      [{ pageNumber: 1, text: raw }],
+      false,
+      'text/plain',
+      raw.length
+    );
+    expect(res.title).toContain('Sitapur Rural Livestock Survey');
+    expect(res.sections.length).toBeGreaterThanOrEqual(1);
+    const yn = res.questions.find((q) => q.label.includes('क्या परिवार के पास पशुधन है'));
+    expect(yn).toBeTruthy();
+    expect(yn?.options?.length).toBe(2);
+    expect(res.questions.some((q) => q.label.includes('कुल दुग्ध उत्पादन'))).toBe(true);
+    const milk = res.questions.find((q) => q.label.includes('Daily milk yield (liters)'));
+    expect(milk?.type).toBe('decimal');
+    const mc = res.questions.find((q) => q.label.includes('Select all animals owned'));
+    expect(mc).toBeTruthy();
+    expect(mc?.options?.length).toBe(3);
+    expect(res.reviewCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('converts XLSX/CSV questionnaire rows into digital questions cleanly', async () => {
+    const XLSX = await import('xlsx');
+    const { convertUploadedFileToQuestionnaire } = await import('../lib/documentConverter');
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['Section', 'Question', 'Type', 'Options', 'Required'],
+      ['Profile', 'Village Name', 'short_text', '', 'yes'],
+      ['Profile', 'Owns Livestock?', 'yes_no', 'Yes|No', 'yes'],
+      ['Livestock', 'Daily Milk Yield (L)', 'decimal', '', 'no'],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Questions');
+    const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const file = new File([bytes], 'questionnaire.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const res = await convertUploadedFileToQuestionnaire(file);
+    expect(res.fileType).toBe('xlsx');
+    expect(res.sections.length).toBe(2);
+    expect(res.questions.length).toBe(3);
+    expect(res.questions[0].required).toBe(true);
+    expect(res.questions[1].type).toBe('yes_no');
+  });
+
+  it('rejects legacy binary .doc files with clear guidance instead of silently corrupting', async () => {
+    const { convertUploadedFileToQuestionnaire } = await import('../lib/documentConverter');
+    const fakeDoc = new File([new Uint8Array([0xd0, 0xcf, 0x11, 0xe0])], 'old_form.doc', {
+      type: 'application/msword',
+    });
+    await expect(convertUploadedFileToQuestionnaire(fakeDoc)).rejects.toThrow(/\.docx/i);
+  });
+});

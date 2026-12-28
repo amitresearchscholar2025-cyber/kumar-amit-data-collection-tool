@@ -24,6 +24,8 @@ export interface BackupPayload {
     qualityIssues: unknown[];
     auditLogs: unknown[];
     geoBoundaries: unknown[];
+    sourceDocuments?: unknown[];
+    sessions?: unknown[];
     settings?: unknown[];
   };
 }
@@ -75,11 +77,15 @@ export async function createBackupSnapshot(
     geoBoundaries: isProject
       ? await db.geoBoundaries.where('projectId').equals(projectId!).toArray()
       : await db.geoBoundaries.toArray(),
+    sourceDocuments: isProject
+      ? await db.sourceDocuments.where('projectId').equals(projectId!).toArray()
+      : await db.sourceDocuments.toArray(),
+    sessions: isProject ? undefined : await db.sessions.toArray(),
     settings: isProject ? undefined : await db.settings.toArray(),
   };
 
   const payload: BackupPayload = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     app: 'KumarAmit Data Collection Tool',
     exportedAt: new Date().toISOString(),
     scope: isProject ? 'project' : 'full',
@@ -164,6 +170,7 @@ export async function restoreFromBackupPayload(
         db.projects, db.geoUnits, db.questionnaires, db.questionnaireVersions,
         db.responses, db.livestockCategories, db.livestockRecords, db.individualAnimals,
         db.attachments, db.samplingPlans, db.qualityIssues, db.auditLogs, db.geoBoundaries,
+        db.sourceDocuments, db.sessions,
       ],
       async () => {
         await Promise.all([
@@ -179,6 +186,7 @@ export async function restoreFromBackupPayload(
           db.qualityIssues.clear(),
           db.auditLogs.clear(),
           db.geoBoundaries.clear(),
+          db.sourceDocuments.clear(),
         ]);
       }
     );
@@ -190,6 +198,7 @@ export async function restoreFromBackupPayload(
       db.users, db.projects, db.geoUnits, db.questionnaires, db.questionnaireVersions,
       db.responses, db.livestockCategories, db.livestockRecords, db.individualAnimals,
       db.attachments, db.samplingPlans, db.qualityIssues, db.auditLogs, db.geoBoundaries,
+      db.sourceDocuments, db.sessions,
     ],
     async () => {
       if (data.users?.length) await db.users.bulkPut(data.users as never[]);
@@ -206,6 +215,8 @@ export async function restoreFromBackupPayload(
       if (data.qualityIssues?.length) await db.qualityIssues.bulkPut(data.qualityIssues as never[]);
       if (data.auditLogs?.length) await db.auditLogs.bulkPut(data.auditLogs as never[]);
       if (data.geoBoundaries?.length) await db.geoBoundaries.bulkPut(data.geoBoundaries as never[]);
+      if (data.sourceDocuments?.length) await db.sourceDocuments.bulkPut(data.sourceDocuments as never[]);
+      if (data.sessions?.length) await db.sessions.bulkPut(data.sessions as never[]);
     }
   );
 

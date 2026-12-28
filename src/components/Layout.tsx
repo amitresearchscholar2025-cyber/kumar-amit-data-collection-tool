@@ -18,6 +18,8 @@ import {
   ShieldCheck,
   Sun,
   Target,
+  Trash2,
+  UserCircle2,
   Users,
   UserCheck,
   Wifi,
@@ -54,7 +56,9 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'gis', label: 'GIS & Maps', labelHi: 'जीआईएस एवं मानचित्र', icon: Globe2, group: 'Analysis & GIS' },
   { id: 'export', label: 'Excel Export', labelHi: 'एक्सेल निर्यात', icon: FileSpreadsheet, group: 'Analysis & GIS' },
 
+  { id: 'account', label: 'Account & Cloud Sync', labelHi: 'खाता एवं क्लाउड सिंक', icon: UserCircle2, group: 'System' },
   { id: 'team', label: 'Team Management', labelHi: 'टीम प्रबंधन', icon: Users, group: 'System', multiOnly: true },
+  { id: 'trash', label: 'Trash / Recycle Bin', labelHi: 'रीसायकल बिन / ट्रैश', icon: Trash2, group: 'System' },
   { id: 'backup', label: 'Backup & Restore', labelHi: 'बैकअप एवं पुनर्स्थापन', icon: Archive, group: 'System' },
   { id: 'settings', label: 'Settings', labelHi: 'सेटिंग्स', icon: Settings, group: 'System' },
 ];
@@ -66,6 +70,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     settings,
     updateSettings,
     projects,
+    trashCount,
     activeProject,
     setActiveProjectId,
     isOnline,
@@ -155,6 +160,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                       <span className="truncate flex-1">
                         {settings.language === 'hi' ? item.labelHi : item.label}
                       </span>
+                      {item.id === 'trash' && trashCount > 0 && (
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${active ? 'bg-white/25 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
+                          {trashCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

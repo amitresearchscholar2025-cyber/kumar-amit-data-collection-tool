@@ -1,14 +1,16 @@
 import React, { useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertTriangle,
   Archive,
   Copy,
   Download,
-  Edit3,
   FlaskConical,
   FolderKanban,
+  HardDrive,
   Plus,
   RotateCcw,
+  Settings2,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -19,7 +21,13 @@ import { HIERARCHY_PRESETS, SAMPLING_TECHNIQUE_LABELS } from '../../data/presets
 import { generateId } from '../../lib/security';
 import { createBackupSnapshot, restoreFromBackupPayload, verifyBackupJson } from '../../lib/backup';
 import { triggerFileDownload } from '../../lib/excelExport';
-import { ConfirmModal, EmptyState, Modal, PageHeader, StatusBadge } from '../ui/Common';
+import {
+  getProjectDeletionImpact,
+  moveProjectToTrash,
+  permanentlyDeleteProject,
+  type ProjectDeletionImpact,
+} from '../../lib/trash';
+import { EmptyState, Modal, PageHeader, StatusBadge } from '../ui/Common';
 
 const EMPTY_FORM = {
   code: '',
@@ -42,12 +50,15 @@ const EMPTY_FORM = {
 };
 
 export const ProjectsView: React.FC = () => {
-  const { projects, activeProject, setActiveProjectId, currentUser, notify, setNav } = useApp();
+  const { projects, activeProject, setActiveProjectId, currentUser, notify, setNav, trashedProjects } = useApp();
   const [filter, setFilter] = useState<'all' | 'active' | 'archived'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ResearchProject | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [deleteTarget, setDeleteTarget] = useState<ResearchProject | null>(null);
+  const [deleteImpact, setDeleteImpact] = useState<ProjectDeletionImpact | null>(null);
+  const [permMode, setPermMode] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [generatingDemo, setGeneratingDemo] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -242,30 +253,50 @@ export const ProjectsView: React.FC = () => {
     notify(newStatus === 'archived' ? 'Project archived.' : 'Project restored.', 'success');
   };
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return;
-    const pid = deleteTarget.id;
-    await db.transaction(
-      'rw',
-      [db.projects, db.geoUnits, db.questionnaires, db.questionnaireVersions, db.responses, db.attachments, db.samplingPlans, db.qualityIssues, db.auditLogs, db.geoBoundaries],
-      async () => {
-        await db.projects.delete(pid);
-        await db.geoUnits.where('projectId').equals(pid).delete();
-        await db.questionnaires.where('projectId').equals(pid).delete();
-        await db.questionnaireVersions.where('projectId').equals(pid).delete();
-        await db.responses.where('projectId').equals(pid).delete();
-        await db.attachments.where('projectId').equals(pid).delete();
-        await db.samplingPlans.where('projectId').equals(pid).delete();
-        await db.qualityIssues.where('projectId').equals(pid).delete();
-        await db.auditLogs.where('projectId').equals(pid).delete();
-        await db.geoBoundaries.where('projectId').equals(pid).delete();
-      }
-    );
-    if (activeProject?.id === pid) {
-      await setActiveProjectId(null);
+  const openDeleteModal = async (p: ResearchProject) => {
+    setDeleteTarget(p);
+    setPermMode(false);
+    setDeleteConfirmText('');
+    setDeleteImpact(null);
+    try {
+      const imp = await getProjectDeletionImpact(p.id);
+      setDeleteImpact(imp);
+    } catch {
+      setDeleteImpact(null);
     }
-    notify(`Deleted project "${deleteTarget.title}" and its data.`, 'info');
-    setDeleteTarget(null);
+  };
+
+  const handleMoveToTrash = async () => {
+    if (!deleteTarget) return;
+    try {
+      await moveProjectToTrash(deleteTarget.id, currentUser);
+      notify(`Moved "${deleteTarget.title}" to Trash / Recycle Bin. You can restore it anytime.`, 'success');
+      setDeleteTarget(null);
+    } catch (err) {
+      notify(`Could not move project to Trash: ${(err as Error).message}`, 'error');
+    }
+  };
+
+  const handlePermanentDelete = async () => {
+    if (!deleteTarget) return;
+    if (deleteConfirmText.trim() !== deleteTarget.title.trim()) {
+      notify('Exact project title does not match. Permanent delete cancelled.', 'warning');
+      return;
+    }
+    try {
+      await permanentlyDeleteProject(deleteTarget.id, currentUser);
+      notify(`Permanently deleted "${deleteTarget.title}". Other projects remain untouched.`, 'info');
+      setDeleteTarget(null);
+      setPermMode(false);
+      setDeleteConfirmText('');
+    } catch (err) {
+      notify(`Permanent delete failed: ${(err as Error).message}`, 'error');
+    }
+  };
+
+  const handleBackupProjectSnapshot = async (p: ResearchProject) => {
+    const snap = await createBackupSnapshot('project', `${p.code} Safety Snapshot`, p.id);
+    notify(`Local backup created for "${p.code}" (${snap.recordCount} responses).`, 'success');
   };
 
   const handleExportProject = async (p: ResearchProject) => {
@@ -309,6 +340,9 @@ export const ProjectsView: React.FC = () => {
         actions={
           <>
             <input ref={fileRef} type="file" accept=".json" className="hidden" onChange={handleImportProject} />
+            <button type="button" className="ka-btn-secondary" onClick={() => setNav('trash')}>
+              <Trash2 className="w-4 h-4" /> Trash ({trashedProjects.length})
+            </button>
             <button type="button" className="ka-btn-secondary" onClick={() => fileRef.current?.click()}>
               <Upload className="w-4 h-4" /> Import Project
             </button>
@@ -438,11 +472,14 @@ export const ProjectsView: React.FC = () => {
                         Open Forms
                       </button>
                     )}
-                    <button type="button" className="ka-btn-ghost text-xs" onClick={() => openEdit(p)} title="Edit project">
-                      <Edit3 className="w-3.5 h-3.5" /> Edit
+                    <button type="button" className="ka-btn-ghost text-xs" onClick={() => openEdit(p)} title="Edit / Project Settings">
+                      <Settings2 className="w-3.5 h-3.5" /> Edit / Settings
                     </button>
                     <button type="button" className="ka-btn-ghost text-xs" onClick={() => handleDuplicate(p)} title="Duplicate project">
                       <Copy className="w-3.5 h-3.5" /> Duplicate
+                    </button>
+                    <button type="button" className="ka-btn-ghost text-xs" onClick={() => handleBackupProjectSnapshot(p)} title="Save local backup snapshot">
+                      <HardDrive className="w-3.5 h-3.5" /> Backup
                     </button>
                     <button type="button" className="ka-btn-ghost text-xs" onClick={() => handleExportProject(p)} title="Export project JSON">
                       <Download className="w-3.5 h-3.5" /> Export
@@ -460,8 +497,8 @@ export const ProjectsView: React.FC = () => {
                     <button
                       type="button"
                       className="ka-btn-ghost text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                      onClick={() => setDeleteTarget(p)}
-                      title="Delete project"
+                      onClick={() => void openDeleteModal(p)}
+                      title="Delete project (Move to Trash or Permanent Delete)"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -598,14 +635,146 @@ export const ProjectsView: React.FC = () => {
         </form>
       </Modal>
 
-      <ConfirmModal
+      <Modal
         open={Boolean(deleteTarget)}
-        title="Delete Research Project?"
-        message={`This will permanently delete "${deleteTarget?.title}" along with ALL its geographical units, questionnaires, collected survey records, and audit logs. Consider exporting a project backup first.`}
-        confirmLabel="Permanently Delete"
-        onConfirm={handleDeleteConfirm}
-        onCancel={() => setDeleteTarget(null)}
-      />
+        onClose={() => {
+          setDeleteTarget(null);
+          setPermMode(false);
+          setDeleteConfirmText('');
+        }}
+        title="Delete Research Project"
+        subtitle={deleteTarget ? `Project: ${deleteTarget.title} (${deleteTarget.code})` : ''}
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="ka-btn-secondary"
+              onClick={() => {
+                setDeleteTarget(null);
+                setPermMode(false);
+                setDeleteConfirmText('');
+              }}
+            >
+              Cancel
+            </button>
+            {deleteTarget && (
+              <button
+                type="button"
+                className="ka-btn-secondary"
+                onClick={() => void handleExportProject(deleteTarget)}
+              >
+                <Download className="w-3.5 h-3.5" />
+                Backup First
+              </button>
+            )}
+            {!permMode ? (
+              <button type="button" className="ka-btn-primary" onClick={handleMoveToTrash}>
+                <Trash2 className="w-4 h-4" />
+                Move to Trash
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ka-btn-danger"
+                disabled={!deleteTarget || deleteConfirmText.trim() !== deleteTarget.title.trim()}
+                onClick={handlePermanentDelete}
+              >
+                <Trash2 className="w-4 h-4" />
+                Permanent Delete
+              </button>
+            )}
+          </>
+        }
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <strong>{deleteTarget.title}</strong> currently contains linked research data. Deleting this project will <strong>never</strong> affect any other project.
+              </div>
+            </div>
+
+            {deleteImpact && (
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-center bg-slate-50 dark:bg-slate-900/60 p-3 rounded-lg text-xs">
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.responses}</div>
+                  <div className="text-[10px] text-slate-500">Responses</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.questionnaires}</div>
+                  <div className="text-[10px] text-slate-500">Forms</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.geoUnits}</div>
+                  <div className="text-[10px] text-slate-500">Geo Units</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.attachments}</div>
+                  <div className="text-[10px] text-slate-500">Attachments</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.samplingPlans}</div>
+                  <div className="text-[10px] text-slate-500">Sampling Plans</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.livestockRecords}</div>
+                  <div className="text-[10px] text-slate-500">Livestock Recs</div>
+                </div>
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">{deleteImpact.sourceDocuments}</div>
+                  <div className="text-[10px] text-slate-500">Source Docs</div>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-3">
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input
+                  type="radio"
+                  name="delmode"
+                  checked={!permMode}
+                  onChange={() => setPermMode(false)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-slate-900 dark:text-slate-100">Move to Trash / Recycle Bin (Recommended)</strong> — Safely hides this project and keeps all responses, forms, and attachments restorable anytime.
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input
+                  type="radio"
+                  name="delmode"
+                  checked={permMode}
+                  onChange={() => setPermMode(true)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-red-600 dark:text-red-400">Permanent Delete</strong> — Immediately erases this project and all linked records above. Cannot be undone!
+                </span>
+              </label>
+            </div>
+
+            {permMode && (
+              <div>
+                <label className="ka-label">
+                  Re-type exact project title to unlock Permanent Delete:{' '}
+                  <span className="font-mono font-bold text-red-600 normal-case">{deleteTarget.title}</span>
+                </label>
+                <input
+                  type="text"
+                  className="ka-input mt-1"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="Type exact project name"
+                  autoFocus
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

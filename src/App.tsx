@@ -17,6 +17,8 @@ import { ExportView } from './components/modules/ExportView';
 import { TeamView } from './components/modules/TeamView';
 import { BackupView } from './components/modules/BackupView';
 import { SettingsView } from './components/modules/SettingsView';
+import { TrashView } from './components/modules/TrashView';
+import { AccountView } from './components/modules/AccountView';
 import { verifySecret } from './lib/security';
 import { Lock } from 'lucide-react';
 
@@ -93,7 +95,9 @@ const MainRouter: React.FC = () => {
     stats: <StatsView />,
     gis: <GisMapView />,
     export: <ExportView />,
+    account: <AccountView />,
     team: <TeamView />,
+    trash: <TrashView />,
     backup: <BackupView />,
     settings: <SettingsView />,
   };

@@ -763,68 +763,148 @@ export const FieldCollectionView: React.FC = () => {
         {q.description && <p className="text-xs text-slate-500">{q.description}</p>}
 
         {q.type === 'short_text' && (
-          <input className="ka-input" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)} />
+          <input
+            className="ka-input"
+            value={String(val ?? '')}
+            placeholder={q.placeholder || ''}
+            minLength={q.minLength}
+            maxLength={q.maxLength}
+            onChange={(e) => setVal(e.target.value)}
+          />
         )}
         {q.type === 'long_text' && (
-          <textarea rows={3} className="ka-input" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)} />
-        )}
-        {(q.type === 'integer' || q.type === 'decimal') && (
-          <input
-            type="number"
-            step={q.type === 'integer' ? '1' : 'any'}
-            min={q.min}
-            max={q.max}
-            className="ka-input font-mono"
-            value={val === undefined || val === null ? '' : String(val)}
-            onChange={(e) => setVal(e.target.value === '' ? '' : Number(e.target.value))}
-            placeholder={q.min !== undefined || q.max !== undefined ? `Range: ${q.min ?? '…'} to ${q.max ?? '…'}` : 'Enter number'}
+          <textarea
+            rows={3}
+            className="ka-input"
+            value={String(val ?? '')}
+            placeholder={q.placeholder || ''}
+            minLength={q.minLength}
+            maxLength={q.maxLength}
+            onChange={(e) => setVal(e.target.value)}
           />
+        )}
+        {(q.type === 'integer' || q.type === 'decimal' || q.type === 'percentage' || q.type === 'currency') && (
+          <div className="relative flex items-center">
+            {q.type === 'currency' && (
+              <span className="absolute left-3 text-sm font-semibold text-slate-500">₹</span>
+            )}
+            <input
+              type="number"
+              step={q.type === 'integer' ? '1' : 'any'}
+              min={q.type === 'percentage' ? (q.min ?? 0) : q.min}
+              max={q.type === 'percentage' ? (q.max ?? 100) : q.max}
+              className={`ka-input font-mono ${q.type === 'currency' ? 'pl-7' : ''} ${q.type === 'percentage' ? 'pr-8' : ''}`}
+              value={val === undefined || val === null ? '' : String(val)}
+              onChange={(e) => setVal(e.target.value === '' ? '' : Number(e.target.value))}
+              placeholder={q.placeholder || (q.min !== undefined || q.max !== undefined ? `Range: ${q.min ?? '…'} to ${q.max ?? '…'}` : q.type === 'percentage' ? '0 – 100' : 'Enter number')}
+            />
+            {q.type === 'percentage' && (
+              <span className="absolute right-3 text-sm font-semibold text-slate-500">%</span>
+            )}
+          </div>
         )}
         {q.type === 'date' && <input type="date" className="ka-input" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)} />}
         {q.type === 'time' && <input type="time" className="ka-input" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)} />}
+        {q.type === 'datetime' && <input type="datetime-local" className="ka-input" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)} />}
 
         {(q.type === 'single_choice' || q.type === 'yes_no') && (
-          <div className="flex flex-wrap gap-2 pt-0.5">
-            {(q.options || [{ code: 'Yes', label: 'Yes', labelHi: 'हाँ' }, { code: 'No', label: 'No', labelHi: 'नहीं' }]).map((opt) => {
-              const selected = String(val ?? '') === opt.code;
-              return (
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap gap-2">
+              {(q.options || [{ code: 'Yes', label: 'Yes', labelHi: 'हाँ' }, { code: 'No', label: 'No', labelHi: 'नहीं' }]).map((opt) => {
+                const selected = String(val ?? '') === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setVal(opt.code)}
+                    className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors ${
+                      selected
+                        ? 'bg-brand-700 text-white border-brand-700 shadow-sm'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-500'
+                    }`}
+                  >
+                    {formatLabel(opt.label, opt.labelHi, settings.language)}
+                  </button>
+                );
+              })}
+              {q.allowOtherSpecify && (
                 <button
-                  key={opt.code}
                   type="button"
-                  onClick={() => setVal(opt.code)}
+                  onClick={() => setVal('__other__')}
                   className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                    selected
+                    String(val ?? '') === '__other__'
                       ? 'bg-brand-700 text-white border-brand-700 shadow-sm'
                       : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-500'
                   }`}
                 >
-                  {formatLabel(opt.label, opt.labelHi, settings.language)}
+                  {q.otherOptionLabel || 'Other (Specify)'}
                 </button>
-              );
-            })}
+              )}
+            </div>
+            {q.allowOtherSpecify && String(val ?? '') === '__other__' && (
+              <input
+                className="ka-input text-xs"
+                placeholder="Please specify…"
+                value={String(answers[`${q.variableName}__other`] ?? '')}
+                onChange={(e) => {
+                  setIsDirty(true);
+                  setAnswers((prev) => ({ ...prev, [`${q.variableName}__other`]: e.target.value }));
+                }}
+              />
+            )}
           </div>
         )}
 
         {q.type === 'multiple_choice' && (
-          <div className="flex flex-wrap gap-2 pt-0.5">
-            {(q.options || []).map((opt) => {
-              const arr = Array.isArray(val) ? val.map(String) : [];
-              const checked = arr.includes(opt.code);
-              return (
-                <button
-                  key={opt.code}
-                  type="button"
-                  onClick={() => setVal(checked ? arr.filter((x) => x !== opt.code) : [...arr, opt.code])}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                    checked
-                      ? 'bg-brand-700 text-white border-brand-700'
-                      : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  {checked ? '✓ ' : ''}{formatLabel(opt.label, opt.labelHi, settings.language)}
-                </button>
-              );
-            })}
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap gap-2">
+              {(q.options || []).map((opt) => {
+                const arr = Array.isArray(val) ? val.map(String) : [];
+                const checked = arr.includes(opt.code);
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => setVal(checked ? arr.filter((x) => x !== opt.code) : [...arr, opt.code])}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      checked
+                        ? 'bg-brand-700 text-white border-brand-700'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {checked ? '✓ ' : ''}{formatLabel(opt.label, opt.labelHi, settings.language)}
+                  </button>
+                );
+              })}
+              {q.allowOtherSpecify && (() => {
+                const arr = Array.isArray(val) ? val.map(String) : [];
+                const checked = arr.includes('__other__');
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setVal(checked ? arr.filter((x) => x !== '__other__') : [...arr, '__other__'])}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      checked
+                        ? 'bg-brand-700 text-white border-brand-700'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {checked ? '✓ ' : ''}{q.otherOptionLabel || 'Other (Specify)'}
+                  </button>
+                );
+              })()}
+            </div>
+            {q.allowOtherSpecify && Array.isArray(val) && val.includes('__other__') && (
+              <input
+                className="ka-input text-xs"
+                placeholder="Please specify other option…"
+                value={String(answers[`${q.variableName}__other`] ?? '')}
+                onChange={(e) => {
+                  setIsDirty(true);
+                  setAnswers((prev) => ({ ...prev, [`${q.variableName}__other`]: e.target.value }));
+                }}
+              />
+            )}
           </div>
         )}
 

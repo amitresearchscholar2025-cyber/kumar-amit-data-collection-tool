@@ -20,6 +20,8 @@ export type NavSection =
   | 'gis'
   | 'export'
   | 'team'
+  | 'trash'
+  | 'account'
   | 'backup'
   | 'settings';
 
@@ -53,6 +55,11 @@ export interface UserAccount {
   permissions: PermissionSet;
   passwordHash?: string;
   passwordSalt?: string;
+  recoveryCodeHash?: string;
+  recoveryCodeSalt?: string;
+  emailVerified?: boolean;
+  authProvider?: 'local' | 'supabase' | 'google';
+  cloudUserId?: string;
   assignedProjectIds: string[];
   assignedGeoUnitIds: string[];
   active: boolean;
@@ -103,6 +110,10 @@ export interface ResearchProject {
   defaultLanguage: LanguageMode;
   hierarchyLevels: GeoLevelDef[];
   activeQuestionnaireId?: string;
+  ownerUserId?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -134,6 +145,9 @@ export type QuestionType =
   | 'decimal'
   | 'date'
   | 'time'
+  | 'datetime'
+  | 'percentage'
+  | 'currency'
   | 'single_choice'
   | 'multiple_choice'
   | 'dropdown'
@@ -210,18 +224,26 @@ export interface QuestionDef {
   descriptionHi?: string;
   required: boolean;
   options?: QuestionOption[];
+  allowOtherSpecify?: boolean;
+  otherOptionLabel?: string;
+  allowMultiple?: boolean;
   parentDropdownVariable?: string; // For dependent dropdowns
+  placeholder?: string;
   min?: number;
   max?: number;
+  minLength?: number;
+  maxLength?: number;
   step?: number;
   decimalPrecision?: number;
   defaultValue?: string | number | boolean;
   unit?: string;
+  exportColumnName?: string;
   formula?: string; // For calculated fields, e.g. "{total_land_irrigated} + {total_land_rainfed}"
   validationPattern?: string;
   validationMessage?: string;
   condition?: ConditionGroup;
   skipToSectionId?: string;
+  skipToQuestionId?: string;
   skipWhenValue?: string;
   matrixRows?: QuestionOption[];
   matrixCols?: QuestionOption[];
@@ -234,10 +256,16 @@ export interface QuestionDef {
   isPersonalIdentifier?: boolean; // Masked during anonymized exports
   isCoreGeoVar?: boolean;
   crossCheckWarning?: string;
+  // Document conversion provenance metadata
+  originalText?: string;
+  sourcePage?: number;
+  reviewRequired?: boolean;
+  uncertainReason?: string;
 }
 
 export interface FormSection {
   id: string;
+  parentSectionId?: string; // Supports sub-sections
   title: string;
   titleHi?: string;
   description?: string;
@@ -257,17 +285,51 @@ export interface CustomValidationRule {
 export interface Questionnaire {
   id: string;
   projectId: string | null; // null for global templates
+  ownerUserId?: string;
   title: string;
   titleHi?: string;
   description: string;
   category: string;
   isTemplate: boolean;
+  creationMethod?: 'blank' | 'prompt' | 'upload' | 'template';
+  sourceDocumentId?: string;
+  sourceFileName?: string;
   currentVersion: number;
   currentVersionId: string;
   status: 'draft' | 'published' | 'archived';
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UploadedSourceDocument {
+  id: string;
+  projectId: string;
+  questionnaireId?: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileType: 'pdf' | 'docx' | 'doc' | 'xlsx' | 'xls' | 'csv' | 'txt' | 'paste';
+  pageCount?: number;
+  ocrUsed?: boolean;
+  extractedText: string;
+  dataUrl?: string; // Original binary saved safely in IndexedDB (up to 10 MB)
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
+export interface UserSession {
+  id: string;
+  userId: string;
+  email: string;
+  provider: 'local' | 'supabase' | 'google';
+  deviceLabel: string;
+  active: boolean;
+  createdAt: string;
+  lastSeenAt: string;
 }
 
 export interface QuestionnaireVersion {

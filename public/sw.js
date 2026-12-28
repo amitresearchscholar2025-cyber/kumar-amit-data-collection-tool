@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_NAME = `kumaramit-dct-${CACHE_VERSION}`;
 const TILE_CACHE = 'kumaramit-osm-tiles-v1';
 

@@ -1,22 +1,28 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BookOpen,
   Check,
   Copy,
   Download,
+  Eye,
   FileEdit,
+  FileText,
   GitCompare,
+  GripVertical,
   History,
   Plus,
+  RotateCcw,
   Save,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { db, logAudit } from '../../db/database';
+import { db, logAudit, syncRecoveryMirrorFromDB } from '../../db/database';
 import { useApp } from '../../context/AppContext';
 import type {
   ConditionOperator,
@@ -27,16 +33,27 @@ import type {
   QuestionnaireVersion,
   QuestionOption,
   QuestionType,
+  UploadedSourceDocument,
 } from '../../types';
 import { QUESTION_TYPE_CATALOG } from '../../data/presets';
 import { DEFAULT_REPEAT_FIELDS_MAP } from '../../data/templates';
 import { generateId } from '../../lib/security';
 import { slugifyVariableName } from '../../lib/logic';
 import { triggerFileDownload } from '../../lib/excelExport';
+import {
+  getQuestionnaireDeletionImpact,
+  moveQuestionnaireToTrash,
+  permanentlyDeleteQuestionnaire,
+  type QuestionnaireDeletionImpact,
+} from '../../lib/trash';
+import type { GeneratedQuestionnaireDraft } from '../../lib/promptGenerator';
+import type { ConversionResult } from '../../lib/documentConverter';
+import { PromptGeneratorModal } from '../forms/PromptGeneratorModal';
+import { DocumentImportModal } from '../forms/DocumentImportModal';
 import { EmptyState, Modal, NoProjectBanner, PageHeader, StatusBadge } from '../ui/Common';
 
 export const FormBuilderView: React.FC = () => {
-  const { activeProject, currentUser, notify, setNav } = useApp();
+  const { activeProject, currentUser, notify, setNav, pendingFormAction, setPendingFormAction, trashedQuestionnaires } = useApp();
   const [subTab, setSubTab] = useState<'forms' | 'builder' | 'templates'>('forms');
   const [editingQId, setEditingQId] = useState<string | null>(null);
   const [draftSections, setDraftSections] = useState<FormSection[]>([]);
@@ -49,6 +66,15 @@ export const FormBuilderView: React.FC = () => {
   const [compareIds, setCompareIds] = useState<[string, string]>(['', '']);
   const [addTypeModal, setAddTypeModal] = useState(false);
   const [rulesModal, setRulesModal] = useState(false);
+  const [promptModalOpen, setPromptModalOpen] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [sourceDocModal, setSourceDocModal] = useState<UploadedSourceDocument | null>(null);
+  const [draggedQId, setDraggedQId] = useState<string | null>(null);
+  const [deleteFormTarget, setDeleteFormTarget] = useState<Questionnaire | null>(null);
+  const [deleteFormImpact, setDeleteFormImpact] = useState<QuestionnaireDeletionImpact | null>(null);
+  const [deleteFormPerm, setDeleteFormPerm] = useState(false);
+  const [deleteFormConfirmText, setDeleteFormConfirmText] = useState('');
   const [newRule, setNewRule] = useState<Omit<CustomValidationRule, 'id'>>({
     name: '',
     expression: '',
@@ -59,12 +85,19 @@ export const FormBuilderView: React.FC = () => {
   const importRef = useRef<HTMLInputElement>(null);
 
   const projectForms = useLiveQuery(
-    () => (activeProject ? db.questionnaires.where('projectId').equals(activeProject.id).toArray() : []),
+    () =>
+      activeProject
+        ? db.questionnaires.where('projectId').equals(activeProject.id).filter((q) => !q.isDeleted).toArray()
+        : [],
     [activeProject?.id],
     []
   ) || [];
 
-  const templates = useLiveQuery(() => db.questionnaires.filter((q) => q.isTemplate).toArray(), [], []) || [];
+  const templates = useLiveQuery(
+    () => db.questionnaires.filter((q) => q.isTemplate && !q.isDeleted).toArray(),
+    [],
+    []
+  ) || [];
   const allVersions = useLiveQuery(() => db.questionnaireVersions.toArray(), [], []) || [];
   const projectResponses = useLiveQuery(
     () => (activeProject ? db.responses.where('projectId').equals(activeProject.id).toArray() : []),
@@ -85,6 +118,19 @@ export const FormBuilderView: React.FC = () => {
     () => projectResponses.filter((r) => r.questionnaireId === editingQId).length,
     [projectResponses, editingQId]
   );
+
+  useEffect(() => {
+    if (!activeProject || !pendingFormAction) return;
+    if (pendingFormAction === 'prompt') {
+      setPromptModalOpen(true);
+    } else if (pendingFormAction === 'upload') {
+      setUploadModalOpen(true);
+    } else if (pendingFormAction === 'blank') {
+      void createBlankForm();
+    }
+    setPendingFormAction(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingFormAction, activeProject?.id]);
 
   if (!activeProject) {
     return <NoProjectBanner onGoProjects={() => setNav('projects')} />;
@@ -329,17 +375,300 @@ export const FormBuilderView: React.FC = () => {
     setChangeSummary('');
   };
 
-  // Builder mutations
-  const addSection = () => {
+  const savePromptDraft = async (draft: GeneratedQuestionnaireDraft) => {
+    const now = new Date().toISOString();
+    const qId = generateId('q');
+    const vId = generateId('qv');
+    const newQ: Questionnaire = {
+      id: qId,
+      projectId: activeProject.id,
+      title: draft.title,
+      titleHi: draft.titleHi,
+      description: draft.description,
+      category: draft.category,
+      isTemplate: false,
+      creationMethod: 'prompt',
+      currentVersion: 1,
+      currentVersionId: vId,
+      status: 'draft',
+      ownerUserId: currentUser?.id,
+      createdBy: currentUser?.id || 'local',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const newV: QuestionnaireVersion = {
+      id: vId,
+      questionnaireId: qId,
+      projectId: activeProject.id,
+      versionNumber: 1,
+      versionLabel: 'v1.0',
+      changeSummary: `Generated from prompt (Draft): ${draft.detectedTopics.join(', ')}`,
+      sections: draft.sections,
+      questions: draft.questions,
+      validationRules: [],
+      isPublished: false,
+      createdBy: currentUser?.id || 'local',
+      createdAt: now,
+    };
+    await db.questionnaires.put(newQ);
+    await db.questionnaireVersions.put(newV);
+    await syncRecoveryMirrorFromDB();
+    notify(`Saved "${newQ.title}" as DRAFT. Review & edit before publishing!`, 'success');
+    await openBuilder(newQ);
+  };
+
+  const saveUploadedDraft = async (res: ConversionResult) => {
+    const now = new Date().toISOString();
+    const qId = generateId('q');
+    const vId = generateId('qv');
+    const srcId = generateId('srcdoc');
+    const srcDoc: UploadedSourceDocument = {
+      id: srcId,
+      projectId: activeProject.id,
+      questionnaireId: qId,
+      fileName: res.fileName,
+      fileType: res.fileType,
+      mimeType: res.mimeType,
+      sizeBytes: res.sizeBytes,
+      pageCount: res.pageCount,
+      ocrUsed: res.ocrUsed,
+      extractedText: res.rawText,
+      dataUrl: res.originalDataUrl,
+      uploadedBy: currentUser?.id || 'local',
+      uploadedAt: now,
+    };
+    const newQ: Questionnaire = {
+      id: qId,
+      projectId: activeProject.id,
+      title: res.title,
+      description: res.description,
+      category: 'Imported Document',
+      isTemplate: false,
+      creationMethod: 'upload',
+      sourceDocumentId: srcId,
+      sourceFileName: res.fileName,
+      currentVersion: 1,
+      currentVersionId: vId,
+      status: 'draft',
+      ownerUserId: currentUser?.id,
+      createdBy: currentUser?.id || 'local',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const newV: QuestionnaireVersion = {
+      id: vId,
+      questionnaireId: qId,
+      projectId: activeProject.id,
+      versionNumber: 1,
+      versionLabel: 'v1.0',
+      changeSummary: `Converted verbatim from "${res.fileName}" (${res.reviewCount} marked for review)`,
+      sections: res.sections,
+      questions: res.questions,
+      validationRules: [],
+      isPublished: false,
+      createdBy: currentUser?.id || 'local',
+      createdAt: now,
+    };
+    await db.sourceDocuments.put(srcDoc);
+    await db.questionnaires.put(newQ);
+    await db.questionnaireVersions.put(newV);
+    await syncRecoveryMirrorFromDB();
+    notify(`Converted "${res.fileName}" to DRAFT & saved original file inside project!`, 'success');
+    await openBuilder(newQ);
+  };
+
+  const openOriginalSourceDoc = async (docId?: string) => {
+    if (!docId) return;
+    const doc = await db.sourceDocuments.get(docId);
+    if (!doc) {
+      notify('Original source document record not found locally.', 'warning');
+      return;
+    }
+    setSourceDocModal(doc);
+  };
+
+  const openDeleteFormModal = async (q: Questionnaire) => {
+    setDeleteFormTarget(q);
+    setDeleteFormPerm(false);
+    setDeleteFormConfirmText('');
+    setDeleteFormImpact(null);
+    const imp = await getQuestionnaireDeletionImpact(q.id);
+    setDeleteFormImpact(imp);
+  };
+
+  const handleMoveFormToTrash = async () => {
+    if (!deleteFormTarget) return;
+    await moveQuestionnaireToTrash(deleteFormTarget.id, currentUser);
+    if (editingQId === deleteFormTarget.id) {
+      setEditingQId(null);
+      setSubTab('forms');
+    }
+    notify(`Moved "${deleteFormTarget.title}" to Trash. Sibling forms untouched.`, 'success');
+    setDeleteFormTarget(null);
+  };
+
+  const handlePermanentDeleteForm = async () => {
+    if (!deleteFormTarget) return;
+    if (deleteFormConfirmText.trim() !== deleteFormTarget.title.trim()) {
+      notify('Exact questionnaire title does not match.', 'warning');
+      return;
+    }
+    await permanentlyDeleteQuestionnaire(deleteFormTarget.id, currentUser);
+    if (editingQId === deleteFormTarget.id) {
+      setEditingQId(null);
+      setSubTab('forms');
+    }
+    notify(`Permanently deleted "${deleteFormTarget.title}". Sibling forms untouched.`, 'info');
+    setDeleteFormTarget(null);
+    setDeleteFormPerm(false);
+    setDeleteFormConfirmText('');
+  };
+
+  const toggleFormStatus = async (q: Questionnaire) => {
+    const nextStatus = q.status === 'published' ? 'draft' : 'published';
+    await db.questionnaires.update(q.id, { status: nextStatus, updatedAt: new Date().toISOString() });
+    if (nextStatus === 'published' && !activeProject.activeQuestionnaireId) {
+      await db.projects.update(activeProject.id, { activeQuestionnaireId: q.id });
+    }
+    notify(`Questionnaire status changed to ${nextStatus.toUpperCase()}.`, 'success');
+  };
+
+  const restoreOldVersion = async (v: QuestionnaireVersion) => {
+    if (!activeQuestionnaire) return;
+    const now = new Date().toISOString();
+    const nextNum = (activeVersions[0]?.versionNumber || activeQuestionnaire.currentVersion) + 1;
+    const newVId = generateId('qv');
+    const restored: QuestionnaireVersion = {
+      id: newVId,
+      questionnaireId: activeQuestionnaire.id,
+      projectId: activeProject.id,
+      versionNumber: nextNum,
+      versionLabel: `v${nextNum}.0`,
+      changeSummary: `Restored structure from ${v.versionLabel}`,
+      sections: JSON.parse(JSON.stringify(v.sections)),
+      questions: JSON.parse(JSON.stringify(v.questions)),
+      validationRules: JSON.parse(JSON.stringify(v.validationRules || [])),
+      isPublished: activeQuestionnaire.status === 'published',
+      createdBy: currentUser?.id || 'local',
+      createdAt: now,
+    };
+    await db.questionnaireVersions.put(restored);
+    await db.questionnaires.update(activeQuestionnaire.id, {
+      currentVersion: nextNum,
+      currentVersionId: newVId,
+      updatedAt: now,
+    });
+    setDraftSections(restored.sections);
+    setDraftQuestions(restored.questions);
+    setDraftRules(restored.validationRules || []);
+    notify(`Restored ${v.versionLabel} as new version v${nextNum}.0! Older responses stay preserved.`, 'success');
+    setShowVersionModal(false);
+  };
+
+  const addSection = (parentSectionId?: string) => {
     const id = generateId('sec');
     const sec: FormSection = {
       id,
-      title: `${draftSections.length + 1}. New Section`,
+      parentSectionId,
+      title: parentSectionId ? `Sub-section ${draftSections.length + 1}` : `${draftSections.length + 1}. New Section`,
       titleHi: '',
       order: draftSections.length,
     };
     setDraftSections([...draftSections, sec]);
     setSelectedSectionId(id);
+  };
+
+  const duplicateSection = (secId: string) => {
+    const orig = draftSections.find((s) => s.id === secId);
+    if (!orig) return;
+    const newSecId = generateId('sec');
+    const copySec: FormSection = { ...orig, id: newSecId, title: `${orig.title} (Copy)`, order: draftSections.length };
+    const origQs = draftQuestions.filter((q) => q.sectionId === secId);
+    const copiedQs = origQs.map((q) => ({
+      ...JSON.parse(JSON.stringify(q)),
+      id: generateId('q'),
+      sectionId: newSecId,
+      variableName: `${q.variableName}_copy`,
+    }));
+    setDraftSections([...draftSections, copySec]);
+    setDraftQuestions([...draftQuestions, ...copiedQs]);
+    setSelectedSectionId(newSecId);
+    notify(`Duplicated section "${orig.title}".`, 'info');
+  };
+
+  const deleteSection = (secId: string) => {
+    if (draftSections.length <= 1) {
+      notify('A questionnaire needs at least one section.', 'warning');
+      return;
+    }
+    const remaining = draftSections.filter((s) => s.id !== secId);
+    setDraftSections(remaining);
+    setDraftQuestions((prev) => prev.filter((q) => q.sectionId !== secId));
+    if (selectedSectionId === secId) setSelectedSectionId(remaining[0].id);
+  };
+
+  const moveSection = (secId: string, dir: -1 | 1) => {
+    const sorted = [...draftSections].sort((a, b) => a.order - b.order);
+    const idx = sorted.findIndex((s) => s.id === secId);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= sorted.length) return;
+    [sorted[idx], sorted[target]] = [sorted[target], sorted[idx]];
+    setDraftSections(sorted.map((s, i) => ({ ...s, order: i })));
+  };
+
+  const moveQuestionToSection = (qId: string, targetSecId: string) => {
+    const targetCount = draftQuestions.filter((q) => q.sectionId === targetSecId).length;
+    setDraftQuestions((prev) =>
+      prev.map((q) => (q.id === qId ? { ...q, sectionId: targetSecId, order: targetCount } : q))
+    );
+    setSelectedSectionId(targetSecId);
+    notify('Moved question to selected section.', 'info');
+  };
+
+  const handleDropQuestion = (targetQId: string) => {
+    if (!draggedQId || draggedQId === targetQId) return;
+    const secQs = draftQuestions.filter((q) => q.sectionId === selectedSectionId).sort((a, b) => a.order - b.order);
+    const fromIdx = secQs.findIndex((q) => q.id === draggedQId);
+    const toIdx = secQs.findIndex((q) => q.id === targetQId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = secQs.splice(fromIdx, 1);
+    secQs.splice(toIdx, 0, moved);
+    const orderMap = new Map(secQs.map((q, i) => [q.id, i]));
+    setDraftQuestions((prev) => prev.map((q) => (orderMap.has(q.id) ? { ...q, order: orderMap.get(q.id)! } : q)));
+    setDraggedQId(null);
+  };
+
+  const duplicateTemplate = async (tpl: Questionnaire) => {
+    const tplVer = await db.questionnaireVersions.get(tpl.currentVersionId);
+    if (!tplVer) return;
+    const now = new Date().toISOString();
+    const newId = generateId('tpl');
+    const newVId = generateId('tplv');
+    await db.questionnaires.put({
+      ...tpl,
+      id: newId,
+      projectId: null,
+      isTemplate: true,
+      title: `${tpl.title} (Copy)`,
+      currentVersion: 1,
+      currentVersionId: newVId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.questionnaireVersions.put({
+      ...tplVer,
+      id: newVId,
+      questionnaireId: newId,
+      projectId: null,
+      versionNumber: 1,
+      createdAt: now,
+    });
+    notify(`Duplicated template "${tpl.title}". Original template unchanged.`, 'success');
+  };
+
+  const deleteTemplate = async (tpl: Questionnaire) => {
+    await moveQuestionnaireToTrash(tpl.id, currentUser);
+    notify(`Moved template "${tpl.title}" to Trash.`, 'info');
   };
 
   const addQuestion = (type: QuestionType) => {
@@ -455,16 +784,25 @@ export const FormBuilderView: React.FC = () => {
     <div>
       <PageHeader
         title="Custom Questionnaire Builder"
-        subtitle="Build customized bilingual research forms with 26 question types, conditional skip logic, calculated fields, repeating household/livestock records, and immutable version control."
+        subtitle="Create any research questionnaire from scratch, using a Hindi/English Prompt, or by uploading PDF/Word/Excel/CSV files — with 29 field types, conditional skip logic, repeating groups, and version control."
         badge={activeProject.code}
         actions={
           <>
             <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImportTemplateJson} />
-            <button type="button" className="ka-btn-secondary" onClick={() => importRef.current?.click()}>
-              <Upload className="w-4 h-4" /> Import JSON
+            <button type="button" className="ka-btn-secondary text-xs" onClick={() => setNav('trash')}>
+              <Trash2 className="w-3.5 h-3.5" /> Trash ({trashedQuestionnaires.length})
             </button>
-            <button type="button" className="ka-btn-primary" onClick={createBlankForm}>
-              <Plus className="w-4 h-4" /> New Blank Form
+            <button type="button" className="ka-btn-secondary text-xs" onClick={() => importRef.current?.click()}>
+              <Upload className="w-3.5 h-3.5" /> Import JSON
+            </button>
+            <button type="button" className="ka-btn-secondary text-xs" onClick={() => setPromptModalOpen(true)}>
+              <Sparkles className="w-3.5 h-3.5 text-brand-700" /> Create Using Prompt
+            </button>
+            <button type="button" className="ka-btn-secondary text-xs" onClick={() => setUploadModalOpen(true)}>
+              <FileText className="w-3.5 h-3.5 text-brand-700" /> Upload File (PDF/Word/Excel)
+            </button>
+            <button type="button" className="ka-btn-primary text-xs" onClick={createBlankForm}>
+              <Plus className="w-3.5 h-3.5" /> Blank Questionnaire
             </button>
           </>
         }
@@ -512,11 +850,17 @@ export const FormBuilderView: React.FC = () => {
             description="Start from a blank form or clone one of 12 editable geographical research templates (Household, Village, Population, Agriculture, Livestock, Land Use, Water, Climate & more)."
             action={
               <>
-                <button type="button" className="ka-btn-primary" onClick={() => setSubTab('templates')}>
-                  <BookOpen className="w-4 h-4" /> Browse 12 Templates
+                <button type="button" className="ka-btn-primary" onClick={createBlankForm}>
+                  <Plus className="w-4 h-4" /> Create Blank Questionnaire
                 </button>
-                <button type="button" className="ka-btn-secondary" onClick={createBlankForm}>
-                  <Plus className="w-4 h-4" /> Create Blank Form
+                <button type="button" className="ka-btn-secondary" onClick={() => setPromptModalOpen(true)}>
+                  <Sparkles className="w-4 h-4" /> Create Using Prompt
+                </button>
+                <button type="button" className="ka-btn-secondary" onClick={() => setUploadModalOpen(true)}>
+                  <FileText className="w-4 h-4" /> Upload File (PDF/DOCX/XLSX)
+                </button>
+                <button type="button" className="ka-btn-secondary" onClick={() => setSubTab('templates')}>
+                  <BookOpen className="w-4 h-4" /> Browse 12 Templates
                 </button>
               </>
             }
@@ -536,6 +880,12 @@ export const FormBuilderView: React.FC = () => {
                           v{q.currentVersion}.0
                         </span>
                         <StatusBadge status={q.status} />
+                        {q.creationMethod === 'prompt' && (
+                          <span className="ka-badge bg-sky-50 text-sky-700">Prompt</span>
+                        )}
+                        {q.creationMethod === 'upload' && (
+                          <span className="ka-badge bg-amber-50 text-amber-800">Uploaded Doc</span>
+                        )}
                         {isActive && <span className="ka-badge bg-brand-700 text-white ring-brand-700">Active Survey</span>}
                       </div>
                       <h3 className="font-bold text-slate-900 dark:text-slate-100">{q.title}</h3>
@@ -552,6 +902,13 @@ export const FormBuilderView: React.FC = () => {
                     <button type="button" className="ka-btn-primary text-xs py-1.5" onClick={() => openBuilder(q)}>
                       <FileEdit className="w-3.5 h-3.5" /> Open Builder
                     </button>
+                    <button
+                      type="button"
+                      className="ka-btn-secondary text-xs py-1.5"
+                      onClick={() => void toggleFormStatus(q)}
+                    >
+                      {q.status === 'published' ? 'Move to Draft' : 'Publish'}
+                    </button>
                     {!isActive && (
                       <button
                         type="button"
@@ -564,8 +921,25 @@ export const FormBuilderView: React.FC = () => {
                         <Check className="w-3.5 h-3.5" /> Set Active
                       </button>
                     )}
+                    {q.sourceDocumentId && (
+                      <button
+                        type="button"
+                        className="ka-btn-ghost text-xs"
+                        onClick={() => void openOriginalSourceDoc(q.sourceDocumentId)}
+                      >
+                        <FileText className="w-3.5 h-3.5" /> Original File
+                      </button>
+                    )}
                     <button type="button" className="ka-btn-ghost text-xs" onClick={() => handleExportTemplateJson(q)}>
                       <Download className="w-3.5 h-3.5" /> Export JSON
+                    </button>
+                    <button
+                      type="button"
+                      className="ka-btn-ghost text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      onClick={() => void openDeleteFormModal(q)}
+                      title="Delete questionnaire (Trash or Permanent Delete)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete
                     </button>
                   </div>
                 </div>
@@ -591,8 +965,27 @@ export const FormBuilderView: React.FC = () => {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="ka-btn-secondary text-xs py-1.5" onClick={() => setPreviewModalOpen(true)}>
+                <Eye className="w-3.5 h-3.5" /> Preview
+              </button>
+              {activeQuestionnaire.sourceDocumentId && (
+                <button
+                  type="button"
+                  className="ka-btn-secondary text-xs py-1.5"
+                  onClick={() => void openOriginalSourceDoc(activeQuestionnaire.sourceDocumentId)}
+                >
+                  <FileText className="w-3.5 h-3.5" /> Original Doc
+                </button>
+              )}
+              <button
+                type="button"
+                className="ka-btn-secondary text-xs py-1.5"
+                onClick={() => void toggleFormStatus(activeQuestionnaire)}
+              >
+                {activeQuestionnaire.status === 'published' ? 'Published' : 'Draft'}
+              </button>
               <button type="button" className="ka-btn-secondary text-xs py-1.5" onClick={() => setRulesModal(true)}>
-                <ShieldAlert className="w-3.5 h-3.5" /> Consistency Rules ({draftRules.length})
+                <ShieldAlert className="w-3.5 h-3.5" /> Rules ({draftRules.length})
               </button>
               <button
                 type="button"
@@ -604,7 +997,7 @@ export const FormBuilderView: React.FC = () => {
                   setShowVersionModal(true);
                 }}
               >
-                <History className="w-3.5 h-3.5" /> Version History ({activeVersions.length})
+                <History className="w-3.5 h-3.5" /> Versions ({activeVersions.length})
               </button>
               <button type="button" className="ka-btn-secondary text-xs py-1.5" onClick={saveAsTemplate}>
                 <Copy className="w-3.5 h-3.5" /> Save as Template
@@ -628,11 +1021,22 @@ export const FormBuilderView: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Left: Sections */}
             <div className="lg:col-span-3 ka-card p-3 space-y-2">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-between px-1 gap-1">
                 <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Sections</span>
-                <button type="button" className="text-xs font-semibold text-brand-700 hover:underline" onClick={addSection}>
-                  + Add
-                </button>
+                <div className="flex items-center gap-2">
+                  <button type="button" className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => addSection()}>
+                    + Section
+                  </button>
+                  {selectedSectionId && (
+                    <button
+                      type="button"
+                      className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:underline"
+                      onClick={() => addSection(selectedSectionId)}
+                    >
+                      + Sub
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="space-y-1">
                 {draftSections.sort((a, b) => a.order - b.order).map((sec) => {
@@ -644,10 +1048,12 @@ export const FormBuilderView: React.FC = () => {
                       type="button"
                       onClick={() => setSelectedSectionId(sec.id)}
                       className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium transition-colors flex items-center justify-between gap-2 ${
+                        sec.parentSectionId ? 'pl-5' : ''
+                      } ${
                         active ? 'bg-brand-700 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      <span className="truncate">{sec.title}</span>
+                      <span className="truncate">{sec.parentSectionId ? `↳ ${sec.title}` : sec.title}</span>
                       <span className={`px-1.5 py-0.2 rounded text-[10px] ${active ? 'bg-white/20' : 'bg-slate-200 dark:bg-slate-700'}`}>
                         {cnt}
                       </span>
@@ -657,6 +1063,20 @@ export const FormBuilderView: React.FC = () => {
               </div>
               {selectedSectionId && (
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center gap-1 justify-end">
+                    <button type="button" className="ka-btn-ghost p-1" onClick={() => moveSection(selectedSectionId, -1)} title="Move section up">
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button type="button" className="ka-btn-ghost p-1" onClick={() => moveSection(selectedSectionId, 1)} title="Move section down">
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button type="button" className="ka-btn-ghost p-1" onClick={() => duplicateSection(selectedSectionId)} title="Duplicate section">
+                      <Copy className="w-3 h-3" />
+                    </button>
+                    <button type="button" className="ka-btn-ghost p-1 text-red-600" onClick={() => deleteSection(selectedSectionId)} title="Delete section">
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
                   <input
                     className="ka-input text-xs py-1.5"
                     placeholder="Section Title (EN)"
@@ -706,31 +1126,48 @@ export const FormBuilderView: React.FC = () => {
                     return (
                       <div
                         key={q.id}
+                        draggable
+                        onDragStart={() => setDraggedQId(q.id)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => handleDropQuestion(q.id)}
+                        onDragEnd={() => setDraggedQId(null)}
                         onClick={() => setSelectedQuestionId(q.id)}
                         className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                          draggedQId === q.id ? 'opacity-50' : ''
+                        } ${
                           selected
                             ? 'border-brand-600 bg-brand-50/70 dark:bg-brand-950/40'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                            : q.reviewRequired
+                              ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-950/25'
+                              : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                              {q.label} {q.required && <span className="text-red-500">*</span>}
-                            </div>
-                            {q.labelHi && <div className="text-[11px] text-slate-500 truncate">{q.labelHi}</div>}
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                {q.variableName}
-                              </span>
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-100/70 dark:bg-brand-900/50 text-brand-800 dark:text-brand-300">
-                                {q.type.replace(/_/g, ' ')}
-                              </span>
-                              {q.condition?.rules?.length ? (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-ochre-100 text-ochre-800 dark:bg-ochre-950 dark:text-ochre-300">
-                                  Conditional
+                          <div className="flex items-start gap-1.5 min-w-0">
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5 cursor-grab" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {q.label} {q.required && <span className="text-red-500">*</span>}
+                              </div>
+                              {q.labelHi && <div className="text-[11px] text-slate-500 truncate">{q.labelHi}</div>}
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {q.variableName}
                                 </span>
-                              ) : null}
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-brand-100/70 dark:bg-brand-900/50 text-brand-800 dark:text-brand-300">
+                                  {q.type.replace(/_/g, ' ')}
+                                </span>
+                                {q.condition?.rules?.length ? (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-ochre-100 text-ochre-800 dark:bg-ochre-950 dark:text-ochre-300">
+                                    Conditional
+                                  </span>
+                                ) : null}
+                                {q.reviewRequired && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                    Review
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
                           <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -805,9 +1242,103 @@ export const FormBuilderView: React.FC = () => {
                       <input type="checkbox" checked={Boolean(selectedQ.isPersonalIdentifier)} onChange={(e) => updateQuestion(selectedQ.id, { isPersonalIdentifier: e.target.checked })} />
                       Personal Identifier (PII)
                     </label>
+                    {(selectedQ.options || selectedQ.type === 'multiple_choice' || selectedQ.type === 'single_choice') && (
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={Boolean(selectedQ.allowOtherSpecify)} onChange={(e) => updateQuestion(selectedQ.id, { allowOtherSpecify: e.target.checked })} />
+                        Other (Specify)
+                      </label>
+                    )}
+                    {selectedQ.type === 'multiple_choice' && (
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={selectedQ.allowMultiple !== false} onChange={(e) => updateQuestion(selectedQ.id, { allowMultiple: e.target.checked })} />
+                        Allow Multiple
+                      </label>
+                    )}
                   </div>
 
-                  {(selectedQ.type === 'integer' || selectedQ.type === 'decimal') && (
+                  {selectedQ.reviewRequired && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                      <div><strong>⚠ Review Required</strong> {selectedQ.sourcePage ? `(Page ${selectedQ.sourcePage})` : ''}</div>
+                      {selectedQ.uncertainReason && <div>{selectedQ.uncertainReason}</div>}
+                      {selectedQ.originalText && <div className="font-mono text-[10px] opacity-80">Orig: {selectedQ.originalText}</div>}
+                      <button
+                        type="button"
+                        className="underline font-semibold"
+                        onClick={() => updateQuestion(selectedQ.id, { reviewRequired: false, uncertainReason: undefined })}
+                      >
+                        Mark Verified
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="ka-label">Move to Section</label>
+                      <select
+                        className="ka-select text-xs"
+                        value={selectedQ.sectionId}
+                        onChange={(e) => moveQuestionToSection(selectedQ.id, e.target.value)}
+                      >
+                        {draftSections.sort((a, b) => a.order - b.order).map((s) => (
+                          <option key={s.id} value={s.id}>{s.title}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="ka-label">Export Column Name</label>
+                      <input
+                        className="ka-input text-xs font-mono"
+                        value={selectedQ.exportColumnName || selectedQ.variableName}
+                        onChange={(e) => updateQuestion(selectedQ.id, { exportColumnName: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="ka-label">Placeholder</label>
+                      <input
+                        className="ka-input text-xs"
+                        value={selectedQ.placeholder || ''}
+                        onChange={(e) => updateQuestion(selectedQ.id, { placeholder: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="ka-label">Default Value</label>
+                      <input
+                        className="ka-input text-xs"
+                        value={String(selectedQ.defaultValue ?? '')}
+                        onChange={(e) => updateQuestion(selectedQ.id, { defaultValue: e.target.value || undefined })}
+                      />
+                    </div>
+                  </div>
+
+                  {(selectedQ.type === 'short_text' || selectedQ.type === 'long_text') && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="ka-label">Min Length</label>
+                        <input type="number" min={0} className="ka-input text-xs" value={selectedQ.minLength ?? ''} onChange={(e) => updateQuestion(selectedQ.id, { minLength: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                      </div>
+                      <div>
+                        <label className="ka-label">Max Length</label>
+                        <input type="number" min={1} className="ka-input text-xs" value={selectedQ.maxLength ?? ''} onChange={(e) => updateQuestion(selectedQ.id, { maxLength: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedQ.allowOtherSpecify && (
+                    <div>
+                      <label className="ka-label">"Other" Option Label</label>
+                      <input
+                        className="ka-input text-xs"
+                        value={selectedQ.otherOptionLabel || ''}
+                        placeholder="Other (please specify) / अन्य (बताएं)"
+                        onChange={(e) => updateQuestion(selectedQ.id, { otherOptionLabel: e.target.value })}
+                      />
+                    </div>
+                  )}
+
+                  {(selectedQ.type === 'integer' || selectedQ.type === 'decimal' || selectedQ.type === 'percentage' || selectedQ.type === 'currency') && (
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className="ka-label">Min</label>
@@ -1019,8 +1550,14 @@ export const FormBuilderView: React.FC = () => {
                 <button type="button" className="ka-btn-primary text-xs py-1.5 flex-1" onClick={() => cloneTemplateToProject(tpl)}>
                   <Plus className="w-3.5 h-3.5" /> Use & Customize
                 </button>
+                <button type="button" className="ka-btn-ghost text-xs p-1.5" onClick={() => void duplicateTemplate(tpl)} title="Duplicate template">
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
                 <button type="button" className="ka-btn-ghost text-xs p-1.5" onClick={() => handleExportTemplateJson(tpl)} title="Export template JSON">
                   <Download className="w-3.5 h-3.5" />
+                </button>
+                <button type="button" className="ka-btn-ghost text-xs p-1.5 text-red-600" onClick={() => void deleteTemplate(tpl)} title="Move template to Trash">
+                  <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1029,7 +1566,7 @@ export const FormBuilderView: React.FC = () => {
       )}
 
       {/* Add Question Type Modal */}
-      <Modal open={addTypeModal} onClose={() => setAddTypeModal(false)} title="Choose Question Type (26 Types)" size="lg">
+      <Modal open={addTypeModal} onClose={() => setAddTypeModal(false)} title={`Choose Question Type (${QUESTION_TYPE_CATALOG.length} Types)`} size="lg">
         <div className="space-y-4">
           {(['Text & Numbers', 'Choice & Scale', 'Field & Media', 'Structure & Logic', 'Repeating Records'] as const).map((grp) => (
             <div key={grp}>
@@ -1057,7 +1594,7 @@ export const FormBuilderView: React.FC = () => {
       <Modal open={showVersionModal} onClose={() => setShowVersionModal(false)} title="Questionnaire Version History & Comparison" size="lg">
         <div className="space-y-4">
           <div className="space-y-2">
-            {activeVersions.map((v) => {
+            {activeVersions.map((v, vIdx) => {
               const rCnt = projectResponses.filter((r) => r.questionnaireVersionId === v.id).length;
               return (
                 <div key={v.id} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1068,8 +1605,19 @@ export const FormBuilderView: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5">{v.changeSummary}</p>
                   </div>
-                  <div className="text-xs font-mono shrink-0 text-slate-600 dark:text-slate-300">
-                    {v.questions.length} Qs · <strong>{rCnt}</strong> responses
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                      {v.questions.length} Qs · <strong>{rCnt}</strong> responses
+                    </span>
+                    {vIdx > 0 && (
+                      <button
+                        type="button"
+                        className="ka-btn-secondary py-1 px-2 text-[11px]"
+                        onClick={() => void restoreOldVersion(v)}
+                      >
+                        <RotateCcw className="w-3 h-3" /> Restore
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1143,6 +1691,163 @@ export const FormBuilderView: React.FC = () => {
             </div>
           </div>
         </div>
+      </Modal>
+
+      {/* Prompt-Based Questionnaire Generator Modal */}
+      <PromptGeneratorModal
+        open={promptModalOpen}
+        onClose={() => setPromptModalOpen(false)}
+        onSaveDraft={savePromptDraft}
+      />
+
+      {/* Upload & Convert Document Modal (PDF/OCR/DOCX/XLSX/CSV/TXT/Paste) */}
+      <DocumentImportModal
+        open={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onSaveDraft={saveUploadedDraft}
+      />
+
+      {/* Full Questionnaire Preview Modal */}
+      <Modal
+        open={previewModalOpen}
+        onClose={() => setPreviewModalOpen(false)}
+        title={`Questionnaire Preview — ${activeQuestionnaire?.title || ''}`}
+        subtitle="Read-only preview of all sections, questions, options, and conditional hints."
+        size="lg"
+      >
+        <div className="space-y-5 max-h-[68vh] overflow-y-auto pr-1">
+          {draftSections.sort((a, b) => a.order - b.order).map((sec) => {
+            const qs = draftQuestions.filter((q) => q.sectionId === sec.id).sort((a, b) => a.order - b.order);
+            return (
+              <div key={sec.id} className="space-y-2">
+                <h3 className="text-sm font-bold text-brand-800 dark:text-brand-300 border-b border-slate-200 dark:border-slate-700 pb-1">
+                  {sec.parentSectionId ? `↳ ${sec.title}` : sec.title} {sec.titleHi ? `— ${sec.titleHi}` : ''}
+                </h3>
+                {qs.map((q, qi) => (
+                  <div key={q.id} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/50 text-xs space-y-1">
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      {qi + 1}. {q.label} {q.required && <span className="text-red-500">*</span>}
+                    </div>
+                    {q.labelHi && <div className="text-slate-600 dark:text-slate-400">{q.labelHi}</div>}
+                    <div className="text-[10.5px] text-slate-500">
+                      Type: {q.type.replace(/_/g, ' ')} • Var: <code>{q.variableName}</code>
+                      {q.condition?.rules?.length ? ' • Conditional Display' : ''}
+                    </div>
+                    {q.options && q.options.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {q.options.map((o) => (
+                          <span key={o.code} className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10.5px]">
+                            {o.label}{o.labelHi ? ` (${o.labelHi})` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
+
+      {/* Original Uploaded Document Viewer Modal */}
+      <Modal
+        open={Boolean(sourceDocModal)}
+        onClose={() => setSourceDocModal(null)}
+        title={`Original Source Document: ${sourceDocModal?.fileName || ''}`}
+        subtitle={sourceDocModal ? `${sourceDocModal.fileType.toUpperCase()} • ${sourceDocModal.pageCount} page(s) • Uploaded ${new Date(sourceDocModal.uploadedAt).toLocaleString()}` : ''}
+        size="lg"
+      >
+        {sourceDocModal && (
+          <div className="space-y-3">
+            {sourceDocModal.dataUrl && (
+              <a
+                href={sourceDocModal.dataUrl}
+                download={sourceDocModal.fileName}
+                className="ka-btn-secondary text-xs inline-flex"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Original File ({Math.round(sourceDocModal.sizeBytes / 1024)} KB)
+              </a>
+            )}
+            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed bg-slate-50 dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800 max-h-[60vh] overflow-y-auto">
+              {sourceDocModal.extractedText || '(No text extracted)'}
+            </pre>
+          </div>
+        )}
+      </Modal>
+
+      {/* Safe Delete Questionnaire Modal (Trash or Exact-Name Permanent Delete) */}
+      <Modal
+        open={Boolean(deleteFormTarget)}
+        onClose={() => {
+          setDeleteFormTarget(null);
+          setDeleteFormPerm(false);
+          setDeleteFormConfirmText('');
+        }}
+        title="Delete Questionnaire Form"
+        subtitle={deleteFormTarget ? deleteFormTarget.title : ''}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="ka-btn-secondary" onClick={() => setDeleteFormTarget(null)}>
+              Cancel
+            </button>
+            {!deleteFormPerm ? (
+              <button type="button" className="ka-btn-primary" onClick={handleMoveFormToTrash}>
+                <Trash2 className="w-4 h-4" />
+                Move to Trash
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ka-btn-danger"
+                disabled={!deleteFormTarget || deleteFormConfirmText.trim() !== deleteFormTarget.title.trim()}
+                onClick={handlePermanentDeleteForm}
+              >
+                <Trash2 className="w-4 h-4" />
+                Permanent Delete
+              </button>
+            )}
+          </>
+        }
+      >
+        {deleteFormTarget && (
+          <div className="space-y-4">
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Deleting <strong>{deleteFormTarget.title}</strong> will NOT affect any other questionnaires inside this project.
+                {deleteFormImpact && (
+                  <> Linked data: <strong>{deleteFormImpact.responses}</strong> responses, <strong>{deleteFormImpact.versions}</strong> versions, <strong>{deleteFormImpact.attachments}</strong> attachments, <strong>{deleteFormImpact.sourceDocuments}</strong> source document(s).</>
+                )}
+              </span>
+            </div>
+            <div className="space-y-2 text-xs">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input type="radio" checked={!deleteFormPerm} onChange={() => setDeleteFormPerm(false)} className="mt-0.5" />
+                <span><strong>Move to Trash (Recommended)</strong> — Keeps all linked responses safely restorable from Recycle Bin.</span>
+              </label>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input type="radio" checked={deleteFormPerm} onChange={() => setDeleteFormPerm(true)} className="mt-0.5" />
+                <span><strong className="text-red-600">Permanent Delete</strong> — Immediately erases this form and its linked responses.</span>
+              </label>
+            </div>
+            {deleteFormPerm && (
+              <div>
+                <label className="ka-label">
+                  Re-type exact title: <span className="font-mono font-bold text-red-600 normal-case">{deleteFormTarget.title}</span>
+                </label>
+                <input
+                  type="text"
+                  className="ka-input mt-1"
+                  value={deleteFormConfirmText}
+                  onChange={(e) => setDeleteFormConfirmText(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );

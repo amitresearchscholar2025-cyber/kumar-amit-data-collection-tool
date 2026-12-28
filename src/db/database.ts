@@ -17,7 +17,9 @@ import type {
   SurveyResponse,
   SyncConfig,
   SyncQueueItem,
+  UploadedSourceDocument,
   UserAccount,
+  UserSession,
 } from '../types';
 import { HIERARCHY_PRESETS } from '../data/presets';
 import { getBuiltInTemplates } from '../data/templates';
@@ -46,6 +48,9 @@ export class KumarAmitDB extends Dexie {
   livestockCategories!: Table<LivestockCategoryDef, string>;
   livestockRecords!: Table<LivestockRecord, string>;
   individualAnimals!: Table<IndividualAnimalRecord, string>;
+  // v3 Source Documents & Session Management (non-destructive migration)
+  sourceDocuments!: Table<UploadedSourceDocument, string>;
+  sessions!: Table<UserSession, string>;
 
   constructor() {
     super('KumarAmitResearchDB');
@@ -120,6 +125,30 @@ export class KumarAmitDB extends Dexie {
           await tx.table('livestockRecords').bulkPut(migrated);
         }
       });
+
+    // Version 3: Add sourceDocuments (uploaded PDF/DOCX/XLSX originals), sessions, and soft-delete/owner indexes (100% non-destructive)
+    this.version(3).stores({
+      users: 'id, email, role, active',
+      projects: 'id, code, status, ownerUserId, isDeleted, createdAt, updatedAt',
+      geoUnits: 'id, projectId, levelId, parentId, code, name, levelOrder',
+      questionnaires: 'id, projectId, ownerUserId, isTemplate, category, status, isDeleted',
+      questionnaireVersions: 'id, questionnaireId, projectId, versionNumber, isPublished',
+      responses: 'id, projectId, surveyId, respondentId, householdId, questionnaireId, questionnaireVersionId, primaryGeoUnitId, investigatorId, status, syncStatus, surveyDate, isSyntheticTest, updatedAt',
+      attachments: 'id, responseId, projectId, questionId',
+      samplingPlans: 'id, projectId',
+      qualityIssues: 'id, projectId, responseId, ruleType, severity, status',
+      auditLogs: 'id, projectId, responseId, userId, timestamp',
+      syncQueue: 'id, projectId, entityType, entityId, status, createdAt',
+      syncConfig: 'id',
+      geoBoundaries: 'id, projectId',
+      backups: 'id, type, projectId, createdAt',
+      settings: 'id',
+      livestockCategories: 'id, projectId, code, order, isCustom',
+      livestockRecords: 'id, projectId, responseId, surveyId, householdId, respondentId, blockId, villageId, categoryId, categoryCode, updatedAt',
+      individualAnimals: 'id, projectId, responseId, livestockRecordId, householdId, villageId, blockId, categoryCode',
+      sourceDocuments: 'id, projectId, questionnaireId, fileName, uploadedAt',
+      sessions: 'id, userId, active, createdAt',
+    });
   }
 }
 

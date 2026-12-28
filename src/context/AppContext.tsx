@@ -11,6 +11,7 @@ import type {
   AppSettings,
   NavSection,
   PermissionSet,
+  Questionnaire,
   ResearchProject,
   UserAccount,
 } from '../types';
@@ -29,6 +30,8 @@ interface Toast {
   type: 'success' | 'error' | 'info' | 'warning';
 }
 
+export type PendingFormAction = 'blank' | 'prompt' | 'upload' | null;
+
 interface AppContextValue {
   ready: boolean;
   dbError: string | null;
@@ -36,11 +39,16 @@ interface AppContextValue {
   recoveredFromMirror: boolean;
   nav: NavSection;
   setNav: (s: NavSection) => void;
+  pendingFormAction: PendingFormAction;
+  setPendingFormAction: (a: PendingFormAction) => void;
   editingResponseId: string | null;
   setEditingResponseId: (id: string | null) => void;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   projects: ResearchProject[];
+  trashedProjects: ResearchProject[];
+  trashedQuestionnaires: Questionnaire[];
+  trashCount: number;
   activeProject: ResearchProject | null;
   setActiveProjectId: (id: string | null) => Promise<void>;
   users: UserAccount[];
@@ -71,6 +79,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storagePersisted, setStoragePersisted] = useState(false);
   const [recoveredFromMirror, setRecoveredFromMirror] = useState(false);
   const [nav, setNav] = useState<NavSection>('dashboard');
+  const [pendingFormAction, setPendingFormAction] = useState<PendingFormAction>(null);
   const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -188,8 +197,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     useLiveQuery(async () => (ready ? (await db.settings.get('app')) || DEFAULT_APP_SETTINGS : DEFAULT_APP_SETTINGS), [ready], DEFAULT_APP_SETTINGS) ||
     DEFAULT_APP_SETTINGS;
 
-  const projects =
+  const allProjects =
     useLiveQuery(async () => (ready ? db.projects.orderBy('updatedAt').reverse().toArray() : []), [ready], []) || [];
+
+  const projects = allProjects.filter((p) => !p.isDeleted);
+  const trashedProjects = allProjects.filter((p) => Boolean(p.isDeleted));
+
+  const trashedQuestionnaires =
+    useLiveQuery(
+      async () => (ready ? db.questionnaires.filter((q) => Boolean(q.isDeleted)).toArray() : []),
+      [ready],
+      []
+    ) || [];
+
+  const trashCount = trashedProjects.length + trashedQuestionnaires.length;
 
   const users = useLiveQuery(async () => (ready ? db.users.toArray() : []), [ready], []) || [];
 
@@ -203,12 +224,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Keep recovery mirror updated automatically whenever projects change
   useEffect(() => {
-    if (!ready || dbError || projects.length === 0) return;
+    if (!ready || dbError || allProjects.length === 0) return;
     const t = setTimeout(() => {
       void syncRecoveryMirrorFromDB();
     }, 800);
     return () => clearTimeout(t);
-  }, [ready, dbError, projects]);
+  }, [ready, dbError, allProjects]);
 
   // Automatic local backup scheduler (runs genuinely in IndexedDB when enabled)
   useEffect(() => {
@@ -326,11 +347,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setNav(s);
           setMobileMenuOpen(false);
         },
+        pendingFormAction,
+        setPendingFormAction,
         editingResponseId,
         setEditingResponseId,
         settings,
         updateSettings,
         projects,
+        trashedProjects,
+        trashedQuestionnaires,
+        trashCount,
         activeProject,
         setActiveProjectId,
         users,

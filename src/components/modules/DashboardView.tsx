@@ -15,16 +15,22 @@ import {
   AreaChart,
 } from 'recharts';
 import {
+  Archive,
   CheckCircle2,
   ClipboardList,
   Clock,
+  FileEdit,
+  FileText,
   FlaskConical,
   FolderKanban,
   MapPin,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Target,
+  Trash2,
+  UserCircle2,
   Users,
 } from 'lucide-react';
 import { db, generateSyntheticDemoProject } from '../../db/database';
@@ -41,13 +47,23 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 export const DashboardView: React.FC = () => {
-  const { projects, activeProject, users, pendingSyncCount, setNav, notify, currentUser } = useApp();
+  const { projects, activeProject, users, pendingSyncCount, setNav, setPendingFormAction, trashCount, notify, currentUser, isOnline } = useApp();
   const [generating, setGenerating] = useState(false);
 
   const allResponses = useLiveQuery(() => db.responses.toArray(), [], []) || [];
   const projectResponses = useMemo(
     () => (activeProject ? allResponses.filter((r) => r.projectId === activeProject.id) : allResponses),
     [allResponses, activeProject]
+  );
+
+  const recentQuestionnaires = useLiveQuery(
+    () => db.questionnaires.filter((q) => !q.isTemplate && !q.isDeleted).toArray(),
+    [],
+    []
+  ) || [];
+  const sortedQuestionnaires = useMemo(
+    () => [...recentQuestionnaires].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5),
+    [recentQuestionnaires]
   );
 
   const projectGeoUnits = useLiveQuery(
@@ -164,6 +180,140 @@ export const DashboardView: React.FC = () => {
                 {generating ? 'Generating…' : 'Load Synthetic Test Project (60 Records)'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Module 8: Quick Research Actions Hub */}
+      <div className="ka-card p-4 sm:p-5 mb-6 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Quick Research Actions
+          </h2>
+          <span className="text-xs text-slate-500">
+            Sync: <strong>{isOnline ? 'Online' : 'Offline Mode'}</strong> • Account: <strong>{currentUser?.email || currentUser?.name || 'Local'}</strong>
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => setNav('projects')}
+          >
+            <FolderKanban className="w-4 h-4 text-brand-700 shrink-0" />
+            <span className="truncate">My Projects ({projects.length})</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => {
+              setPendingFormAction('blank');
+              setNav('forms');
+            }}
+          >
+            <FileEdit className="w-4 h-4 text-brand-700 shrink-0" />
+            <span className="truncate">Blank Questionnaire</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => {
+              setPendingFormAction('prompt');
+              setNav('forms');
+            }}
+          >
+            <Sparkles className="w-4 h-4 text-sky-600 shrink-0" />
+            <span className="truncate">Create Using Prompt</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => {
+              setPendingFormAction('upload');
+              setNav('forms');
+            }}
+          >
+            <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">Upload Questionnaire</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => setNav('trash')}
+          >
+            <Trash2 className="w-4 h-4 text-red-600 shrink-0" />
+            <span className="truncate">Trash ({trashCount})</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => setNav('forms')}
+          >
+            <ClipboardList className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="truncate">My Questionnaires ({recentQuestionnaires.length})</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => setNav('account')}
+          >
+            <UserCircle2 className="w-4 h-4 text-brand-700 shrink-0" />
+            <span className="truncate">Account & Sync</span>
+          </button>
+          <button
+            type="button"
+            className="ka-btn-secondary justify-start text-xs py-2.5"
+            onClick={() => setNav('backup')}
+          >
+            <Archive className="w-4 h-4 text-slate-600 shrink-0" />
+            <span className="truncate">Backup & Restore</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Recent Projects & Questionnaires */}
+      {(projects.length > 0 || sortedQuestionnaires.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+          <div className="ka-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Recent Projects</h3>
+              <button type="button" className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => setNav('projects')}>
+                View All
+              </button>
+            </div>
+            {projects.slice(0, 4).map((p) => (
+              <div key={p.id} className="flex items-center justify-between gap-2 text-xs py-1.5 border-b border-slate-100 dark:border-slate-800 last:border-0">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{p.title}</div>
+                  <div className="text-[10.5px] text-slate-500 font-mono">{p.code} • {p.studyArea || 'General'}</div>
+                </div>
+                <StatusBadge status={p.status} />
+              </div>
+            ))}
+          </div>
+
+          <div className="ka-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Recent Questionnaires</h3>
+              <button type="button" className="text-xs font-semibold text-brand-700 hover:underline" onClick={() => setNav('forms')}>
+                Open Builder
+              </button>
+            </div>
+            {sortedQuestionnaires.length === 0 ? (
+              <p className="text-xs text-slate-500 py-3">No questionnaires yet — create blank, use a Prompt, or upload a PDF/Word/Excel file.</p>
+            ) : (
+              sortedQuestionnaires.map((q) => (
+                <div key={q.id} className="flex items-center justify-between gap-2 text-xs py-1.5 border-b border-slate-100 dark:border-slate-800 last:border-0">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{q.title}</div>
+                    <div className="text-[10.5px] text-slate-500 font-mono">
+                      v{q.currentVersion}.0 {q.creationMethod ? `• ${q.creationMethod}` : ''}
+                    </div>
+                  </div>
+                  <StatusBadge status={q.status} />
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
