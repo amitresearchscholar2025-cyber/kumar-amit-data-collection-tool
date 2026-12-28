@@ -58,7 +58,7 @@ export interface UserAccount {
   recoveryCodeHash?: string;
   recoveryCodeSalt?: string;
   emailVerified?: boolean;
-  authProvider?: 'local' | 'supabase' | 'google';
+  authProvider?: 'local' | 'firebase' | 'supabase' | 'google';
   cloudUserId?: string;
   assignedProjectIds: string[];
   assignedGeoUnitIds: string[];
@@ -326,7 +326,7 @@ export interface UserSession {
   id: string;
   userId: string;
   email: string;
-  provider: 'local' | 'supabase' | 'google';
+  provider: 'local' | 'firebase' | 'supabase' | 'google';
   deviceLabel: string;
   active: boolean;
   createdAt: string;

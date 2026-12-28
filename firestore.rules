@@ -1,0 +1,185 @@
+rules_version = '2';
+
+// Assumed Data Model (per-user isolated hierarchy under /users/{userId}):
+// - /users/{userId}: uid (string, == userId, immutable), email (string <= 320, valid email, immutable on update),
+//   displayName (string <= 120), institution (string <= 200, optional), createdAt (string <= 64, immutable), updatedAt (string <= 64)
+// - /users/{userId}/projects/{projectId}: id (string <= 128), ownerId (string == userId, immutable),
+//   code (string <= 64), title (string <= 300), status (string <= 32), isDeleted (bool),
+//   payloadJson (string <= 250000), updatedAt (string <= 64)
+// - /users/{userId}/questionnaires/{questionnaireId}: id (string <= 128), ownerId (string == userId, immutable),
+//   projectId (string <= 128), title (string <= 300), currentVersion (number >= 1), status (string <= 32),
+//   isDeleted (bool), payloadJson (string <= 700000), updatedAt (string <= 64)
+// - /users/{userId}/responses/{responseId}: id (string <= 128), ownerId (string == userId, immutable),
+//   projectId (string <= 128), questionnaireId (string <= 128), surveyId (string <= 128),
+//   syncVersion (number >= 1), status (string <= 32), payloadJson (string <= 500000), updatedAt (string <= 64)
+// - /users/{userId}/geoUnits/{unitId}: id (string <= 128), ownerId (string == userId, immutable),
+//   projectId (string <= 128), code (string <= 64), name (string <= 200),
+//   payloadJson (string <= 50000), updatedAt (string <= 64)
+// - /users/{userId}/livestockRecords/{recId}: id (string <= 128), ownerId (string == userId, immutable),
+//   projectId (string <= 128), responseId (string <= 128), householdId (string <= 128),
+//   payloadJson (string <= 50000), updatedAt (string <= 64)
+//
+// Access Matrix:
+// - /users/{userId} and all listed subcollections -> get, list, create, update, delete: strictly Owner (request.auth.uid == userId)
+// - All other paths -> denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 320
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$');
+    }
+
+    function isIsoString(val) {
+      return val is string && val.size() >= 4 && val.size() <= 64;
+    }
+
+    function isValidUser(data, userId) {
+      return hasRequiredFields(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['uid', 'email', 'displayName', 'institution', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() <= 120
+        && (!('institution' in data) || (data.institution is string && data.institution.size() <= 200))
+        && isIsoString(data.createdAt)
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidProject(data, userId, projectId) {
+      return hasRequiredFields(['id', 'ownerId', 'code', 'title', 'status', 'isDeleted', 'payloadJson', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'ownerId', 'code', 'title', 'status', 'isDeleted', 'payloadJson', 'updatedAt'])
+        && data.id is string && data.id == projectId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId
+        && data.code is string && data.code.size() <= 64
+        && data.title is string && data.title.size() <= 300
+        && data.status is string && data.status in ['active', 'paused', 'completed', 'archived', 'draft']
+        && data.isDeleted is bool
+        && data.payloadJson is string && data.payloadJson.size() <= 250000
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidQuestionnaire(data, userId, qId) {
+      return hasRequiredFields(['id', 'ownerId', 'projectId', 'title', 'currentVersion', 'status', 'isDeleted', 'payloadJson', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'ownerId', 'projectId', 'title', 'currentVersion', 'status', 'isDeleted', 'payloadJson', 'updatedAt'])
+        && data.id is string && data.id == qId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.title is string && data.title.size() <= 300
+        && data.currentVersion is number && data.currentVersion >= 1
+        && data.status is string && data.status in ['draft', 'published', 'archived']
+        && data.isDeleted is bool
+        && data.payloadJson is string && data.payloadJson.size() <= 700000
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidResponse(data, userId, rId) {
+      return hasRequiredFields(['id', 'ownerId', 'projectId', 'questionnaireId', 'surveyId', 'syncVersion', 'status', 'payloadJson', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'ownerId', 'projectId', 'questionnaireId', 'surveyId', 'syncVersion', 'status', 'payloadJson', 'updatedAt'])
+        && data.id is string && data.id == rId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.questionnaireId is string && data.questionnaireId.size() <= 128
+        && data.surveyId is string && data.surveyId.size() <= 128
+        && data.syncVersion is number && data.syncVersion >= 1
+        && data.status is string && data.status in ['draft', 'submitted', 'under_review', 'approved', 'returned']
+        && data.payloadJson is string && data.payloadJson.size() <= 500000
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidGeoUnit(data, userId, unitId) {
+      return hasRequiredFields(['id', 'ownerId', 'projectId', 'code', 'name', 'payloadJson', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'ownerId', 'projectId', 'code', 'name', 'payloadJson', 'updatedAt'])
+        && data.id is string && data.id == unitId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.code is string && data.code.size() <= 64
+        && data.name is string && data.name.size() <= 200
+        && data.payloadJson is string && data.payloadJson.size() <= 50000
+        && isIsoString(data.updatedAt);
+    }
+
+    function isValidLivestockRecord(data, userId, recId) {
+      return hasRequiredFields(['id', 'ownerId', 'projectId', 'responseId', 'householdId', 'payloadJson', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'ownerId', 'projectId', 'responseId', 'householdId', 'payloadJson', 'updatedAt'])
+        && data.id is string && data.id == recId && data.id.size() <= 128
+        && data.ownerId is string && data.ownerId == userId
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.responseId is string && data.responseId.size() <= 128
+        && data.householdId is string && data.householdId.size() <= 128
+        && data.payloadJson is string && data.payloadJson.size() <= 50000
+        && isIsoString(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get, list, delete: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data, userId)
+        && areImmutableFieldsUnchanged(['uid', 'email', 'createdAt']);
+
+      match /projects/{projectId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidProject(request.resource.data, userId, projectId);
+        allow update: if isOwner(userId)
+          && isValidProject(request.resource.data, userId, projectId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId']);
+      }
+
+      match /questionnaires/{questionnaireId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidQuestionnaire(request.resource.data, userId, questionnaireId);
+        allow update: if isOwner(userId)
+          && isValidQuestionnaire(request.resource.data, userId, questionnaireId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'projectId']);
+      }
+
+      match /responses/{responseId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidResponse(request.resource.data, userId, responseId);
+        allow update: if isOwner(userId)
+          && isValidResponse(request.resource.data, userId, responseId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'projectId', 'questionnaireId']);
+      }
+
+      match /geoUnits/{unitId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidGeoUnit(request.resource.data, userId, unitId);
+        allow update: if isOwner(userId)
+          && isValidGeoUnit(request.resource.data, userId, unitId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'projectId']);
+      }
+
+      match /livestockRecords/{recId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidLivestockRecord(request.resource.data, userId, recId);
+        allow update: if isOwner(userId)
+          && isValidLivestockRecord(request.resource.data, userId, recId)
+          && areImmutableFieldsUnchanged(['id', 'ownerId', 'projectId', 'responseId']);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

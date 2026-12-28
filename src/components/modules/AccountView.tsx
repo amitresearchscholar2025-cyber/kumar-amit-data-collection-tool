@@ -31,6 +31,7 @@ import {
   sendPasswordResetEmail,
   syncAllWithSupabase,
 } from '../../lib/authCloud';
+import { isFirebaseConfigured } from '../../lib/firebaseCloud';
 import type { SyncConfig } from '../../types';
 import { PageHeader } from '../ui/Common';
 
@@ -53,7 +54,8 @@ export const AccountView: React.FC = () => {
   const [cloudAnonKey, setCloudAnonKey] = useState('');
   const [cloudEnabled, setCloudEnabled] = useState(false);
   const [autoSyncOnline, setAutoSyncOnline] = useState(true);
-  const [cloudReady, setCloudReady] = useState(false);
+  const [cloudReady, setCloudReady] = useState(() => isFirebaseConfigured());
+  const [usingFirebase, setUsingFirebase] = useState(() => isFirebaseConfigured());
   const [lastSyncAt, setLastSyncAt] = useState<string | undefined>();
   const [syncing, setSyncing] = useState(false);
   const [pairingInput, setPairingInput] = useState('');
@@ -71,7 +73,9 @@ export const AccountView: React.FC = () => {
         setLastSyncAt(cfg.lastSyncAt);
       }
       const c = await getCloudClient();
-      setCloudReady(Boolean(c));
+      const fb = isFirebaseConfigured();
+      setUsingFirebase(!c && fb);
+      setCloudReady(Boolean(c) || fb);
     })();
   }, []);
 
@@ -197,7 +201,7 @@ export const AccountView: React.FC = () => {
       <PageHeader
         title="Account, Email Login & Cloud Sync"
         subtitle="Manage your Researcher Email Account, Recovery Code, Active Sessions, and optional Zero-Cost Supabase Multi-Device Cloud Sync."
-        badge={cloudReady ? 'Cloud Connected (Supabase)' : 'Offline Local Account Mode'}
+        badge={usingFirebase ? 'Built-In Cloud Active (Email + Google)' : cloudReady ? 'Cloud Connected (Supabase)' : 'Offline Local Account Mode'}
         actions={
           currentUser && (
             <button type="button" onClick={handleLogout} className="ka-btn-secondary">
@@ -208,27 +212,27 @@ export const AccountView: React.FC = () => {
         }
       />
 
-      {/* Cross-Device Login Diagnostic Banner */}
-      {!cloudReady ? (
-        <div role="alert" className="ka-card p-4 bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-          <div className="space-y-1">
+      {/* Cross-Device Login Status Banner */}
+      {cloudReady ? (
+        <div className="ka-card p-4 bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
+          <div className="space-y-0.5">
             <div className="font-bold flex items-center gap-1.5">
-              <CloudOff className="w-4 h-4 shrink-0" />
-              Why can&apos;t my Android Email Account log in on MacBook yet?
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              Direct Multi-Device Login Ready! (कोई अलग सेटअप नहीं चाहिए)
             </div>
             <p className="leading-relaxed">
-              This device is currently in <strong>Local-Only Device Mode</strong> (no cloud server connected). Accounts registered offline stay ONLY inside that device&apos;s IndexedDB and cannot sync between Android and MacBook. Connect the same free <strong>Supabase</strong> project (500 MB DB, 50k users, no credit card) on both devices using the <strong>Pairing Code</strong> in <strong>Cloud Sync &amp; Sessions</strong> to log in anywhere!
+              किसी भी Android मोबाइल, MacBook या कंप्यूटर पर सीधे अपने <strong>Gmail / Email और Password</strong> (या <strong>Continue with Google</strong>) से लॉगिन करें। आपके सारे Projects, Questionnaires, Geo Units और Survey Responses अपने आप सुरक्षित रूप से सिंक होंगे!
             </p>
           </div>
-          <button type="button" className="ka-btn-primary text-xs shrink-0" onClick={() => setTab('cloud')}>
-            Connect Cloud Now
-          </button>
         </div>
       ) : (
-        <div className="ka-card p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
-          <span>
-            <strong>Cross-Device Cloud Sync Active:</strong> Accounts registered on Android or MacBook share the same Supabase database &amp; User ID. Logging in auto-syncs your Projects, Questionnaires &amp; Responses.
-          </span>
+        <div role="alert" className="ka-card p-4 bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <p className="leading-relaxed">
+            Currently in Local-Only Mode. Connect a free cloud backend in <strong>Cloud Sync &amp; Sessions</strong> to sync across devices.
+          </p>
+          <button type="button" className="ka-btn-primary text-xs shrink-0" onClick={() => setTab('cloud')}>
+            Connect Cloud
+          </button>
         </div>
       )}
 
@@ -243,10 +247,10 @@ export const AccountView: React.FC = () => {
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 {currentUser?.name || 'Researcher Workspace'}
               </h2>
-              {currentUser?.authProvider === 'supabase' ? (
+              {currentUser?.authProvider === 'firebase' || currentUser?.authProvider === 'supabase' || currentUser?.authProvider === 'google' ? (
                 <span className="ka-badge bg-emerald-50 text-emerald-700 ring-emerald-600/20">
                   <Cloud className="w-3 h-3 mr-1" />
-                  Cloud Account
+                  {currentUser.authProvider === 'supabase' ? 'Supabase Cloud' : 'Cloud Account'}
                 </span>
               ) : (
                 <span className="ka-badge bg-slate-100 text-slate-700 ring-slate-300 dark:bg-slate-800 dark:text-slate-300">
@@ -284,7 +288,7 @@ export const AccountView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {!currentUser?.emailVerified && currentUser?.authProvider === 'supabase' && currentUser.email && (
+          {!currentUser?.emailVerified && (currentUser?.authProvider === 'firebase' || currentUser?.authProvider === 'supabase') && currentUser.email && (
             <button
               type="button"
               className="ka-btn-secondary text-xs"
@@ -401,9 +405,11 @@ export const AccountView: React.FC = () => {
             </button>
           </div>
           <p className="text-xs text-slate-500">
-            {cloudReady
-              ? 'Connected to Supabase Auth — signing in on any mobile or laptop loads your synced projects.'
-              : 'Currently in Local Offline Mode. Connect a free Supabase project in the "Cloud Sync & Sessions" tab for real multi-device login and Google Sign-In.'}
+            {usingFirebase
+              ? 'Built-in Firebase Cloud is active! Sign in with the same Gmail/Email + Password or Google account on Android, MacBook, or any browser — all your Projects, Forms & Responses sync automatically.'
+              : cloudReady
+                ? 'Connected to Supabase Auth — signing in on any mobile or laptop loads your synced projects.'
+                : 'Currently in Local Offline Mode.'}
           </p>
         </form>
       )}
@@ -443,7 +449,7 @@ export const AccountView: React.FC = () => {
               className="ka-input"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder="you@gmail.com"
             />
           </div>
           <div>
@@ -458,10 +464,15 @@ export const AccountView: React.FC = () => {
               placeholder="Create a strong password"
             />
           </div>
-          <button type="submit" disabled={busy} className="ka-btn-primary">
-            <UserPlus className="w-4 h-4" />
-            {busy ? 'Creating Account…' : 'Create Email Account'}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={busy} className="ka-btn-primary">
+              <UserPlus className="w-4 h-4" />
+              {busy ? 'Creating Account…' : 'Create Email Account'}
+            </button>
+            <button type="button" disabled={busy} onClick={handleGoogle} className="ka-btn-secondary">
+              Continue with Google
+            </button>
+          </div>
         </form>
       )}
 

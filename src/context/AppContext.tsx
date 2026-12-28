@@ -20,6 +20,7 @@ import type {
 import { hasPermission } from '../lib/security';
 import { isIndexedDbUsable, requestPersistentStorage } from '../lib/persistence';
 import { createBackupSnapshot } from '../lib/backup';
+import { isFirebaseConfigured, subscribeFirebaseAuth, syncAllWithFirebase } from '../lib/firebaseCloud';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -329,9 +330,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [notify]);
 
-  // Network listeners
+  // Network listeners + automatic cloud sync on reconnect when signed in to Firebase
   useEffect(() => {
-    const on = () => setIsOnline(true);
+    const on = () => {
+      setIsOnline(true);
+      if (isFirebaseConfigured()) {
+        void syncAllWithFirebase();
+      }
+    };
     const off = () => setIsOnline(false);
     window.addEventListener('online', on);
     window.addEventListener('offline', off);
@@ -340,6 +346,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('offline', off);
     };
   }, []);
+
+  // Keep Firebase Auth session synchronized locally across refreshes
+  useEffect(() => {
+    if (!ready || !isFirebaseConfigured()) return;
+    return subscribeFirebaseAuth((fbLocalUser) => {
+      if (fbLocalUser) {
+        void syncAllWithFirebase(fbLocalUser.id);
+      }
+    });
+  }, [ready]);
 
   // PWA install prompt & update listeners
   useEffect(() => {

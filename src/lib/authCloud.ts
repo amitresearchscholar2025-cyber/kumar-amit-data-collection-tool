@@ -3,6 +3,16 @@ import { Capacitor } from '@capacitor/core';
 import { db, syncRecoveryMirrorFromDB, upsertAppSettings } from '../db/database';
 import type { ResearchProject, Questionnaire, QuestionnaireVersion, SurveyResponse, SyncConfig, UserAccount, UserSession } from '../types';
 import { generateId, hashSecret, ROLE_DEFAULT_PERMISSIONS, verifySecret } from './security';
+import {
+  firebaseGoogleLogin,
+  firebaseLogin,
+  firebaseLogout,
+  firebaseRegister,
+  firebaseResendVerification,
+  firebaseResetPassword,
+  isFirebaseConfigured,
+  syncAllWithFirebase,
+} from './firebaseCloud';
 
 const PUBLIC_PWA_URL = 'https://amitresearchscholar2025-cyber.github.io/kumar-amit-data-collection-tool/';
 
@@ -127,6 +137,13 @@ export async function registerWithEmail(name: string, email: string, password: s
   }
 
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    const fbRes = await firebaseRegister(name, cleanEmail, password, institution);
+    if (fbRes.ok && fbRes.user) {
+      await recordLocalSession(fbRes.user, 'firebase');
+    }
+    return fbRes;
+  }
   if (client) {
     const { data, error } = await client.auth.signUp({
       email: cleanEmail,
@@ -212,6 +229,13 @@ export async function registerWithEmail(name: string, email: string, password: s
 export async function loginWithEmail(email: string, password: string): Promise<AuthResult> {
   const cleanEmail = email.trim().toLowerCase();
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    const fbRes = await firebaseLogin(cleanEmail, password);
+    if (fbRes.ok && fbRes.user) {
+      await recordLocalSession(fbRes.user, 'firebase');
+    }
+    return fbRes;
+  }
   if (client) {
     const { data, error } = await client.auth.signInWithPassword({ email: cleanEmail, password });
     if (error) return { ok: false, message: error.message };
@@ -269,6 +293,13 @@ export async function loginWithEmail(email: string, password: string): Promise<A
 
 export async function loginWithGoogleOAuth(): Promise<AuthResult> {
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    const fbRes = await firebaseGoogleLogin();
+    if (fbRes.ok && fbRes.user) {
+      await recordLocalSession(fbRes.user, 'google');
+    }
+    return fbRes;
+  }
   if (!client) {
     return {
       ok: false,
@@ -286,6 +317,9 @@ export async function loginWithGoogleOAuth(): Promise<AuthResult> {
 export async function sendPasswordResetEmail(email: string): Promise<AuthResult> {
   const cleanEmail = email.trim().toLowerCase();
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    return firebaseResetPassword(cleanEmail);
+  }
   if (!client) {
     return {
       ok: false,
@@ -301,6 +335,9 @@ export async function sendPasswordResetEmail(email: string): Promise<AuthResult>
 
 export async function resendVerificationEmail(email: string): Promise<AuthResult> {
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    return firebaseResendVerification();
+  }
   if (!client) return { ok: false, message: 'Connect Supabase Free Tier to send real verification emails.' };
   const { error } = await client.auth.resend({ type: 'signup', email: email.trim().toLowerCase() });
   if (error) return { ok: false, message: error.message };
@@ -326,6 +363,7 @@ export async function resetLocalPasswordWithRecoveryCode(
 }
 
 export async function logoutAccount(): Promise<void> {
+  await firebaseLogout();
   const client = await getCloudClient();
   if (client) {
     await client.auth.signOut().catch(() => {});
@@ -350,6 +388,10 @@ export async function syncAllWithSupabase(ownerUser: UserAccount): Promise<{
   message: string;
 }> {
   const client = await getCloudClient();
+  if (!client && isFirebaseConfigured()) {
+    const fbRes = await syncAllWithFirebase(ownerUser.cloudUserId || ownerUser.id);
+    return { ok: fbRes.ok, pushed: fbRes.pushed, pulled: fbRes.pulled, conflicts: 0, message: fbRes.message };
+  }
   if (!client) {
     return { ok: false, pushed: 0, pulled: 0, conflicts: 0, message: 'Cloud database not connected. Data remains safely stored offline in IndexedDB.' };
   }
