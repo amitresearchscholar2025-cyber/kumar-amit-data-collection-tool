@@ -3,6 +3,13 @@ import { generateId } from './security';
 import { slugifyVariableName } from './logic';
 import { DEFAULT_REPEAT_FIELDS_MAP } from '../data/templates';
 
+export interface GeneratePromptOptions {
+  /** Only add standard Respondent Name/Age/Gender/GPS/Consent if explicitly requested. Default: false! */
+  includeStandardMeta?: boolean;
+  /** Optional free Gemini API key provided by the user (never required, never stored on server). */
+  geminiApiKey?: string;
+}
+
 export interface GeneratedQuestionnaireDraft {
   title: string;
   titleHi: string;
@@ -13,365 +20,667 @@ export interface GeneratedQuestionnaireDraft {
   questions: QuestionDef[];
   detectedTopics: string[];
   notes: string[];
+  modeUsed: 'prompt_parser' | 'gemini_ai';
 }
 
-interface TopicBlueprint {
-  id: string;
-  keywords: string[];
-  titleEn: string;
-  titleHi: string;
-  category: string;
-  buildQuestions: (secId: string, qCounter: () => number) => QuestionDef[];
-}
-
-const mkQ = (
-  secId: string,
-  order: number,
-  type: QuestionType,
-  varName: string,
-  label: string,
-  labelHi: string,
-  extra: Partial<QuestionDef> = {}
-): QuestionDef => ({
-  id: generateId('q'),
-  sectionId: secId,
-  order,
-  type,
-  variableName: varName,
-  label,
-  labelHi,
-  required: false,
-  ...extra,
-});
-
-const opts = (arr: Array<[string, string, string]>): QuestionOption[] =>
+const opts = (arr: Array<[string, string, string?]>): QuestionOption[] =>
   arr.map(([code, label, labelHi]) => ({ code, label, labelHi }));
 
-const TOPIC_BLUEPRINTS: TopicBlueprint[] = [
-  {
-    id: 'identification',
-    keywords: ['__always__'],
-    titleEn: 'Identification & Socio-Economic Profile',
-    titleHi: 'पहचान एवं सामाजिक-आर्थिक विवरण',
-    category: 'Socio-Economic',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'short_text', 'respondent_name', 'Name of Respondent', 'उत्तरदाता का नाम', { required: true, isPersonalIdentifier: true, placeholder: 'Enter full name' }),
-      mkQ(secId, next(), 'integer', 'respondent_age', 'Age of Respondent', 'उत्तरदाता की आयु', { required: true, min: 15, max: 115, unit: 'years' }),
-      mkQ(secId, next(), 'single_choice', 'gender', 'Gender', 'लिंग', { required: true, options: opts([['Male', 'Male', 'पुरुष'], ['Female', 'Female', 'महिला'], ['Other', 'Other', 'अन्य']]) }),
-      mkQ(secId, next(), 'dropdown', 'education_level', 'Highest Education Level', 'शैक्षिक योग्यता', {
-        options: opts([
-          ['Illiterate', 'Illiterate', 'निरक्षर'],
-          ['Primary', 'Primary (1–5)', 'प्राथमिक'],
-          ['Middle', 'Middle (6–8)', 'उच्च प्राथमिक'],
-          ['HighSchool', 'High School (9–10)', 'हाई स्कूल'],
-          ['Intermediate', 'Intermediate (11–12)', 'इंटरमीडिएट'],
-          ['GraduatePlus', 'Graduate & Above', 'स्नातक एवं अधिक'],
-        ]),
-      }),
-      mkQ(secId, next(), 'dropdown', 'social_category', 'Social Category', 'सामाजिक वर्ग', {
-        options: opts([['General', 'General', 'सामान्य'], ['OBC', 'OBC', 'अन्य पिछड़ा वर्ग'], ['SC', 'SC', 'अनुसूचित जाति'], ['ST', 'ST', 'अनुसूचित जनजाति']]),
-      }),
-      mkQ(secId, next(), 'integer', 'household_size', 'Total Family Members', 'परिवार में कुल सदस्यों की संख्या', { required: true, min: 1, max: 40, unit: 'persons' }),
-      mkQ(secId, next(), 'currency', 'annual_household_income', 'Annual Household Income', 'वार्षिक पारिवारिक आय', { required: true, min: 0, unit: 'INR (₹)' }),
-      mkQ(secId, next(), 'gps', 'household_gps', 'GPS Location of Household / Site', 'घर / स्थल का जीपीएस स्थान'),
-      mkQ(secId, next(), 'household_members', 'family_members_roster', 'Household Members Roster', 'परिवार के सदस्यों का विवरण', {
-        repeatGroupKey: 'Household_Members',
-        repeatFields: DEFAULT_REPEAT_FIELDS_MAP.household_members,
-      }),
-    ],
-  },
-  {
-    id: 'livestock',
-    keywords: ['livestock', 'पशुधन', 'पशुपालन', 'dairy', 'डेयरी', 'cow', 'गाय', 'buffalo', 'भैंस', 'goat', 'बकरी', 'sheep', 'भेड़', 'animal', 'पशु', 'milk', 'दुग्ध', 'दूध'],
-    titleEn: 'Livestock Holdings & Dairy Production',
-    titleHi: 'पशुधन स्वामित्व एवं दुग्ध उत्पादन',
-    category: 'Livestock Geography',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'yes_no', 'owns_livestock', 'Does this household own livestock?', 'क्या इस परिवार के पास पशुधन है?', {
-        required: true,
-        options: opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]),
-      }),
-      mkQ(secId, next(), 'multiple_choice', 'livestock_categories_owned', 'Select all livestock animals owned by the household', 'परिवार के पास उपलब्ध सभी पशु चुनें', {
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-        allowOtherSpecify: true,
-        options: opts([
-          ['cow', 'Cow', 'गाय'],
-          ['buffalo', 'Buffalo', 'भैंस'],
-          ['ox_bull', 'Ox / Bull', 'बैल / सांड'],
-          ['calf', 'Calf', 'बछड़ा / पाड़ा'],
-          ['heifer', 'Heifer', 'बछिया / पड़िया'],
-          ['goat', 'Goat', 'बकरी'],
-          ['sheep', 'Sheep', 'भेड़'],
-          ['pig', 'Pig', 'सुअर'],
-          ['poultry', 'Poultry', 'मुर्गी पालन'],
-        ]),
-      }),
-      mkQ(secId, next(), 'livestock_records', 'livestock_category_details', 'Multi-Category Livestock Details (Cow, Buffalo, Goat, etc.)', 'बहु-श्रेणी पशुधन विवरण', {
-        repeatGroupKey: 'Livestock_Records',
-        repeatFields: DEFAULT_REPEAT_FIELDS_MAP.livestock_records,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-      }),
-      mkQ(secId, next(), 'decimal', 'daily_milk_production_l', 'Total Daily Milk Production', 'कुल दैनिक दुग्ध उत्पादन', {
-        unit: 'Liters/day',
-        min: 0,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-      }),
-      mkQ(secId, next(), 'yes_no', 'sells_milk', 'Does the household sell milk?', 'क्या परिवार दूध बेचता है?', {
-        options: opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]),
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-      }),
-      mkQ(secId, next(), 'decimal', 'daily_milk_sold_l', 'Quantity of Milk Sold Daily', 'प्रतिदिन बेचे जाने वाले दूध की मात्रा', {
-        unit: 'Liters/day',
-        min: 0,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'sells_milk', operator: 'equals', value: 'Yes' }] },
-      }),
-      mkQ(secId, next(), 'currency', 'annual_livestock_income', 'Annual Income from Livestock / Dairy', 'पशुपालन / डेयरी से वार्षिक आय', {
-        unit: 'INR (₹)',
-        min: 0,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-      }),
-      mkQ(secId, next(), 'calculated', 'total_livestock_calc', 'Total Livestock Count (Auto-Calculated)', 'कुल पशुधन संख्या (स्वतः गणित)', {
-        formula: 'SUM_REPEAT(Livestock_Records, count)',
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'owns_livestock', operator: 'equals', value: 'Yes' }] },
-      }),
-    ],
-  },
-  {
-    id: 'veterinary',
-    keywords: ['veterinary', 'पशु चिकित्सा', 'vet', 'doctor', 'टीका', 'vaccination', 'disease', 'रोग', 'treatment', 'इलाज', 'medicine'],
-    titleEn: 'Veterinary Services & Animal Health',
-    titleHi: 'पशु चिकित्सा सुविधाएँ एवं पशु स्वास्थ्य',
-    category: 'Livestock Geography',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'decimal', 'vet_hospital_distance_km', 'Distance to Nearest Veterinary Hospital / Centre', 'निकटतम पशु चिकित्सालय की दूरी', { unit: 'km', min: 0 }),
-      mkQ(secId, next(), 'yes_no', 'regular_vaccination', 'Are animals vaccinated regularly?', 'क्या पशुओं का नियमित टीकाकरण होता है?', { options: opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]) }),
-      mkQ(secId, next(), 'single_choice', 'vet_service_access', 'Availability of Veterinary Doctor when needed', 'आवश्यकता पड़ने पर पशु चिकित्सक की उपलब्धता', {
-        options: opts([['Always', 'Always Available', 'हमेशा उपलब्ध'], ['Sometimes', 'Sometimes Available', 'कभी-कभी'], ['Rarely', 'Rarely Available', 'कदाचित'], ['Never', 'Not Available', 'उपलब्ध नहीं']]),
-      }),
-      mkQ(secId, next(), 'currency', 'annual_vet_expenditure', 'Annual Expenditure on Animal Healthcare', 'पशु चिकित्सा पर वार्षिक व्यय', { unit: 'INR (₹)', min: 0 }),
-      mkQ(secId, next(), 'rating_scale', 'vet_satisfaction', 'Satisfaction with Veterinary Facilities (1–5)', 'पशु चिकित्सा सुविधाओं से संतुष्टि (1–5)', { scaleMin: 1, scaleMax: 5 }),
-    ],
-  },
-  {
-    id: 'agriculture',
-    keywords: ['agriculture', 'agricultural', 'कृषि', 'farm', 'farming', 'खेत', 'crop', 'फसल', 'land', 'भूमि', 'irrigation', 'सिंचाई', 'farmer', 'किसान'],
-    titleEn: 'Agricultural Profile & Cropping Pattern',
-    titleHi: 'कृषि विवरण एवं फसल प्रतिरूप',
-    category: 'Agricultural Geography',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'decimal', 'irrigated_land_ha', 'Irrigated Operational Land', 'सिंचित कृषि भूमि', { unit: 'ha', min: 0, decimalPrecision: 2 }),
-      mkQ(secId, next(), 'decimal', 'rainfed_land_ha', 'Rainfed / Unirrigated Land', 'असिंचित कृषि भूमि', { unit: 'ha', min: 0, decimalPrecision: 2 }),
-      mkQ(secId, next(), 'calculated', 'total_land_ha', 'Total Operational Land (Calculated)', 'कुल कृषि भूमि (स्वतः गणित)', { unit: 'ha', formula: '{irrigated_land_ha} + {rainfed_land_ha}' }),
-      mkQ(secId, next(), 'dropdown', 'primary_irrigation_source', 'Primary Source of Irrigation', 'सिंचाई का मुख्य स्रोत', {
-        allowOtherSpecify: true,
-        options: opts([['Canal', 'Canal', 'नहर'], ['Tubewell', 'Tubewell / Borewell', 'नलकूप / बोरवेल'], ['Pond', 'Pond / Tank', 'तालाब'], ['Rainfed', 'Rainfed Only', 'वर्षा आधारित']]),
-      }),
-      mkQ(secId, next(), 'agricultural_records', 'crop_details', 'Crop-wise Cultivation Records', 'फसल-वार खेती विवरण', {
-        repeatGroupKey: 'Agricultural_Records',
-        repeatFields: DEFAULT_REPEAT_FIELDS_MAP.agricultural_records,
-      }),
-      mkQ(secId, next(), 'currency', 'annual_agri_income', 'Annual Income from Agriculture', 'कृषि से वार्षिक आय', { unit: 'INR (₹)', min: 0 }),
-    ],
-  },
-  {
-    id: 'schemes',
-    keywords: ['scheme', 'योजना', 'government', 'सरकारी', 'rural development', 'ग्रामीण विकास', 'livelihood', 'आजीविका', 'welfare', 'सब्सिडी', 'subsidy', 'loan', 'ऋण'],
-    titleEn: 'Government Schemes & Rural Livelihood',
-    titleHi: 'सरकारी योजनाएँ एवं ग्रामीण आजीविका',
-    category: 'Rural Development',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'yes_no', 'received_govt_scheme', 'Has the household benefited from any government scheme?', 'क्या परिवार को किसी सरकारी योजना का लाभ मिला है?', {
-        required: true,
-        options: opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]),
-      }),
-      mkQ(secId, next(), 'multiple_choice', 'govt_schemes_availed', 'Select Government Schemes Availed', 'प्राप्त सरकारी योजनाओं का चयन करें', {
-        allowOtherSpecify: true,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'received_govt_scheme', operator: 'equals', value: 'Yes' }] },
-        options: opts([
-          ['PMKISAN', 'PM-KISAN', 'पीएम-किसान'],
-          ['PMAY', 'PM Awas Yojana', 'पीएम आवास योजना'],
-          ['MGNREGA', 'MGNREGA', 'मनरेगा'],
-          ['NRLM_SHG', 'NRLM / Self Help Group', 'स्वयं सहायता समूह'],
-          ['KCC_DAIRY', 'KCC / Dairy Subsidy', 'केसीसी / डेयरी सब्सिडी'],
-          ['JJM', 'Jal Jeevan Mission', 'जल जीवन मिशन'],
-        ]),
-      }),
-      mkQ(secId, next(), 'single_choice', 'primary_livelihood_source', 'Primary Source of Household Livelihood', 'परिवार की आजीविका का मुख्य स्रोत', {
-        allowOtherSpecify: true,
-        options: opts([
-          ['Agriculture', 'Agriculture', 'कृषि'],
-          ['Livestock_Dairy', 'Livestock & Dairy', 'पशुपालन एवं डेयरी'],
-          ['Wage_Labour', 'Daily Wage / Labour', 'दैनिक मजदूरी'],
-          ['Business', 'Small Business / Shop', 'व्यवसाय'],
-          ['Salaried', 'Salaried Job', 'नौकरी'],
-        ]),
-      }),
-      mkQ(secId, next(), 'percentage', 'livestock_income_share_pct', 'Share of Livestock / Secondary Income in Total Income', 'कुल आय में पशुपालन आय का प्रतिशत', { min: 0, max: 100, unit: '%' }),
-      mkQ(secId, next(), 'linear_scale', 'livelihood_improvement_rating', 'Perceived Improvement in Livelihood (Last 5 Years)', 'पिछले 5 वर्षों में आजीविका में सुधार (1–5)', { scaleMin: 1, scaleMax: 5, scaleMinLabel: 'Declined', scaleMaxLabel: 'Greatly Improved' }),
-      mkQ(secId, next(), 'long_text', 'major_challenges_suggestions', 'Major Challenges & Suggestions for Rural Development', 'प्रमुख समस्याएँ एवं विकास हेतु सुझाव', { placeholder: 'Record open-ended field response' }),
-    ],
-  },
-  {
-    id: 'water_env',
-    keywords: ['water', 'जल', 'पानी', 'environment', 'पर्यावरण', 'climate', 'जलवायु', 'rainfall', 'वर्षा', 'drought', 'सूखा', 'flood', 'बाढ़'],
-    titleEn: 'Water Resources, Climate & Environment',
-    titleHi: 'जल संसाधन, जलवायु एवं पर्यावरण',
-    category: 'Environmental Geography',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'single_choice', 'drinking_water_source', 'Primary Drinking Water Source', 'पेयजल का मुख्य स्रोत', {
-        allowOtherSpecify: true,
-        options: opts([['Piped', 'Piped Tap Water', 'नल का पानी'], ['Handpump', 'Handpump', 'हैंडपंप'], ['Borewell', 'Borewell', 'बोरवेल'], ['OpenWell', 'Open Well', 'कुआँ']]),
-      }),
-      mkQ(secId, next(), 'single_choice', 'rainfall_trend_10yr', 'Perceived Rainfall Trend (Last 10 Years)', 'वर्षा की प्रवृत्ति (पिछले 10 वर्ष)', {
-        options: opts([['Increased', 'Increased', 'बढ़ी है'], ['Decreased', 'Decreased', 'घटी है'], ['Erratic', 'More Erratic', 'अनियमित'], ['Unchanged', 'No Change', 'अपरिवर्तित']]),
-      }),
-      mkQ(secId, next(), 'yes_no', 'faced_climate_shock', 'Faced drought, flood or heatwave impact in last 5 years?', 'क्या पिछले 5 वर्षों में सूखा/बाढ़/लू का प्रभाव हुआ?', { options: opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]) }),
-      mkQ(secId, next(), 'currency', 'estimated_climate_loss', 'Estimated Economic Loss Due to Climate Event', 'जलवायु घटना से अनुमानित आर्थिक हानि', {
-        unit: 'INR (₹)', min: 0,
-        condition: { logic: 'AND', rules: [{ sourceVariable: 'faced_climate_shock', operator: 'equals', value: 'Yes' }] },
-      }),
-    ],
-  },
-  {
-    id: 'consent',
-    keywords: ['__always_end__'],
-    titleEn: 'Verification & Respondent Consent',
-    titleHi: 'सत्यापन एवं उत्तरदाता सहमति',
-    category: 'Verification',
-    buildQuestions: (secId, next) => [
-      mkQ(secId, next(), 'datetime', 'interview_datetime', 'Interview Date & Time', 'साक्षात्कार की तिथि एवं समय'),
-      mkQ(secId, next(), 'image', 'field_photo', 'Optional Field Photograph', 'वैकल्पिक क्षेत्र फोटो'),
-      mkQ(secId, next(), 'signature', 'respondent_signature', 'Respondent Consent Signature', 'उत्तरदाता सहमति हस्ताक्षर', { isPersonalIdentifier: true }),
-      mkQ(secId, next(), 'long_text', 'investigator_remarks', 'Investigator Field Notes', 'अन्वेषक टिप्पणी'),
-    ],
-  },
-];
+function isHindiText(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
+
+function cleanStudyArea(raw: string): string {
+  return raw
+    .replace(/^(?:मुझे|हमें|मेरे|हमारे|मैं|हम|एक|इस|कृपया|में|के|लिए|का|की|से|in|of|for|at|from|the|a|an)\s+/gi, '')
+    .trim();
+}
 
 function extractStudyArea(prompt: string): string {
-  // Hindi pattern: "<place> जिले/जिला/तहसील/ब्लॉक/गाँव"
-  const hiMatch = prompt.match(/([^\s,।]+(?:\s+[^\s,।]+)?)\s+(?:जिले|जिला|तहसील|ब्लॉक|विकास\s*खंड|गाँव|ग्राम)/);
+  // Hindi: "<place> जिले/जिला/तहसील/ब्लॉक/गाँव/शहर"
+  const hiMatch = prompt.match(/([^\s,।;:]+(?:\s+[^\s,।;:]+)?)\s+(?:जिले|जिला|तहसील|ब्लॉक|विकास\s*खंड|गाँव|ग्राम|शहर|नगर|क्षेत्र)/);
   if (hiMatch?.[1]) {
-    const cleaned = hiMatch[1]
-      .replace(/^(?:मुझे|हमें|मेरे|हमारे|मैं|हम|एक|इस|कृपया|में|के|लिए|का|की|से)\s+/g, '')
-      .trim();
-    if (cleaned) return cleaned;
+    const c = cleanStudyArea(hiMatch[1]);
+    if (c && c.length >= 2) return c;
   }
-  // English pattern: "in <Place> district/block/village/region"
-  const enMatch = prompt.match(/\bin\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)(?:\s+district|\s+block|\s+village|\s+region|\s+area)?/);
+  // English / Hinglish: "in <Place> district/block/village/city"
+  const enMatch = prompt.match(/\bin\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)(?:\s+(?:district|block|village|city|town|region|area|state|tehsil))?/);
   if (enMatch?.[1]) return enMatch[1].trim();
+  const hglMatch = prompt.match(/([a-zA-Z]+)\s+(?:jile|jila|district|block|gaon|village|shahar|city)\b/i);
+  if (hglMatch?.[1]) {
+    const c = cleanStudyArea(hglMatch[1]);
+    if (c && c.length >= 2) return c.charAt(0).toUpperCase() + c.slice(1);
+  }
   return '';
 }
 
+function extractRequestedCount(prompt: string): number | null {
+  const m = prompt.match(/\b(\d{1,2})\s*(?:questions?|qs?|items?|sawal|sawaal|prashn|प्रश्न|सवाल)\b/i);
+  if (m?.[1]) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 40) return n;
+  }
+  return null;
+}
+
 /**
- * Zero-cost, offline-capable, deterministic Prompt-to-Questionnaire Generator.
- * Supports Hindi (Devanagari), English, and Hinglish research prompts without requiring any paid AI API.
+ * Strip boilerplate instruction phrasing so we isolate the EXACT topics / items the user requested.
  */
-export function generateQuestionnaireFromPrompt(prompt: string): GeneratedQuestionnaireDraft {
-  const clean = prompt.trim();
-  const low = clean.toLowerCase();
-  const studyArea = extractStudyArea(clean);
+function extractTopicPhraseBody(prompt: string): { titleHint: string; body: string } {
+  const clean = prompt.trim().replace(/\s+/g, ' ');
 
-  const matchedBlueprints: TopicBlueprint[] = [];
-  const seenIds = new Set<string>();
+  // If prompt explicitly says "इसमें / जिसमें / covering / including / with / about / sawal:"
+  const bodyMatch = clean.match(
+    /(?:(?<=^|\s)(?:इसमें|इनमें|जिसमें|जिनमें|शामिल\s*हों|शामिल\s*करें|ismein|isme|inme|jismein|jisme|jinme|covering|including|containing|includes?|about|regarding|fields?\s*[:\-–]|questions?(?:\s+(?:on|about|like))?|sawal|sawaal|prashn|प्रश्न|सवाल)(?=\s|[:\-–]|$))\s*[:\-–]?\s*(.+)$/i
+  );
 
-  // Always include Identification
-  matchedBlueprints.push(TOPIC_BLUEPRINTS[0]);
-  seenIds.add('identification');
+  if (bodyMatch?.[1] && bodyMatch[1].trim().length >= 3) {
+    const idx = clean.indexOf(bodyMatch[0]);
+    const head = idx > 3 ? clean.slice(0, idx).trim() : '';
+    const cleanedBody = bodyMatch[1]
+      .replace(/\s*(?:से\s*संबंधित\s*प्रश्न\s*शामिल\s*हों|से\s*संबंधित\s*प्रश्न|संबंधित\s*प्रश्न|शामिल\s*हों|शामिल\s*करें|के\s*प्रश्न|के\s*सवाल|के\s*लिए\s*बनाएं|का\s*सर्वे\s*बनाना\s*है|बनाना\s*है|बनाएं|बनाओ|तैयार\s*करें|तैयार\s*करो|chahiye|banao|banaye|banana\s*hai|shamil\s*ho|shamil\s*hon|etc\.?)[।.\s]*$/gi, '')
+      .replace(/[।.]+$/g, '')
+      .trim();
+    const cleanedHead = head
+      .replace(/^(?:मुझे|हमें|मैं|हम|कृपया|create|build|make|generate|design|prepare|mujh[ey]|hamein)\s+(?:a|an|the|ek|एक)?\s*/gi, '')
+      .replace(/^(?:sirf|only|just)\s+\d*\s*/gi, '')
+      .replace(/(?:के\s*अध्ययन\s*के\s*लिए|के\s*लिए|के\s*ऊपर|के\s*बारे\s*में|के\s*संदर्भ\s*में|प्रश्नावली|सर्वेक्षण|सर्वे|वैज्ञानिक|शोध|तैयार\s*करनी\s*है|तैयार\s*करो|बनाना\s*है|बनाएं|बनाओ|चाहिए|\b(?:survey|questionnaire|form|research|field|study|adhydyan|sawal|sawaal|prashn|banana\s*hai|banao|tayar\s*karni\s*hai|tayar\s*karo|chahiye|for|on|about|of|in\s+my)\b)/gi, ' ')
+      .replace(/(?:^|\s)(?:एक|पर|की|का|के)(?=\s|$|[।.,:;\-–])/g, ' ')
+      .replace(/^\d+$/, '')
+      .replace(/[।.,:;\-–]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { titleHint: cleanedHead, body: cleanedBody };
+  }
 
-  // Match relevant domain sections from prompt keywords
-  for (const bp of TOPIC_BLUEPRINTS) {
-    if (bp.id === 'identification' || bp.id === 'consent') continue;
-    const hit = bp.keywords.some((kw) => low.includes(kw.toLowerCase()));
-    if (hit && !seenIds.has(bp.id)) {
-      matchedBlueprints.push(bp);
-      seenIds.add(bp.id);
+  // Otherwise strip generic leading/trailing verbs
+  const stripped = clean
+    .replace(/^(?:मुझे|हमें|कृपया|create|build|make|generate|design|prepare|mujh[ey]|hamein)\s+(?:a|an|the|ek|एक)?\s*/gi, '')
+    .replace(/^(?:sirf|only|just)\s+(?:\d+\s*(?:questions?|sawal|sawaal|prashn|प्रश्न|सवाल)\s*)?(?:ka|ke|ki|of|on|about|for|par)?\s*/gi, '')
+    .replace(/\b(?:questionnaire|survey|form)\b|(?:प्रश्नावली|सर्वेक्षण|सर्वे)/gi, ' ')
+    .replace(/\b(?:banao|banaye|banana\s*hai|tayar\s*karni\s*hai|tayar\s*karo|chahiye|please|shamil\s*hon?|se\s*sambandhit)\b/gi, ' ')
+    .replace(/(?:से\s*संबंधित|शामिल\s*हों|तैयार\s*करनी\s*है|बनाओ|बनाएं|चाहिए|के\s*लिए)[।.\s]*$/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { titleHint: stripped.slice(0, 70), body: stripped };
+}
+
+/**
+ * Splits user's prompt into individual exact requested items/questions.
+ */
+function splitPromptIntoItems(prompt: string): { items: string[]; titleHint: string; explicitList: boolean } {
+  const lines = prompt
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Case 1: Multi-line prompt with numbered / bulleted / question lines
+  const numberedLines = lines.filter((l) => /^(?:Q\.?\s*|प्र\.?\s*)?\d+[.):\-]\s+|^[\-•*☐]\s+|\?$/.test(l));
+  if (lines.length >= 2 && numberedLines.length >= 2) {
+    let titleHint = '';
+    const firstIsHeader = !/^(?:Q\.?\s*|प्र\.?\s*)?\d+[.):\-]\s+|^[\-•*☐]\s+|\?$/.test(lines[0]);
+    const itemLines = firstIsHeader ? lines.slice(1) : lines;
+    if (firstIsHeader) titleHint = lines[0];
+    return {
+      items: itemLines
+        .map((l) => l.replace(/^(?:Q\.?\s*|प्र\.?\s*)?\d+[.):\-]\s+|^[\-•*☐]\s+/, '').trim())
+        .filter((l) => l.length >= 2),
+      titleHint,
+      explicitList: true,
+    };
+  }
+
+  // Case 2: Narrative or comma/and/aur/एवं/और separated prompt
+  const { titleHint, body } = extractTopicPhraseBody(prompt);
+  // Protect parentheses containing "/" or "," while splitting
+  const protectedBody = body.replace(/\([^)]*\)/g, (m) => m.replace(/[,;]/g, '§§'));
+  const rawParts = protectedBody
+    .split(/\s*(?:,|;|।|\|)\s*|\s+(?:and|aur|तथा|एवं|और|व)\s+/i)
+    .map((p) => p.replace(/§§/g, ',').trim())
+    .map((p) =>
+      p
+        .replace(/\s*(?:से\s*संबंधित\s*प्रश्न.*|के\s*प्रश्न.*|प्रश्न\s*शामिल.*|शामिल\s*हों.*|shamil\s*ho.*|ke\s*sawal.*|\s+banao.*|\s+chahiye.*|\.+|।+)$/gi, '')
+        .trim()
+    )
+    .map((p) => p.replace(/^(?:and|aur|तथा|एवं|और|जैसे|such\s*as|like|including|with|about|on|for|jisme|जिसमें|इसमें|कि|की|का|के)\s+/i, '').trim())
+    .filter((p) => p.length >= 2 && !/^(?:etc|आदि|वगैरह|अन्य\s*संबंधित)$/i.test(p));
+
+  return {
+    items: Array.from(new Set(rawParts)),
+    titleHint,
+    explicitList: false,
+  };
+}
+
+function makeVarName(item: string, idx: number, used: Set<string>): string {
+  const asciiBase = slugifyVariableName(item);
+  // If Devanagari-only so slugify gives fallback 'var_field', assign semantic English code when possible
+  const semanticMap: Array<[RegExp, string]> = [
+    [/सामाजिक[\s\-]*आर्थिक|socio[\s\-]*economic/i, 'socio_economic_status'],
+    [/आजीविका|रोजगार|व्यवसाय|livelihood|occupation|job|business/i, 'livelihood'],
+    [/नाम|name/i, 'name'],
+    [/उम्र|आयु|\bage\b|\bumar\b/i, 'age'],
+    [/लिंग|gender|sex/i, 'gender'],
+    [/गाँव|गांव|ग्राम(?![ी])|village|gaon/i, 'village'],
+    [/ब्लॉक|block|विकास\s*खंड/i, 'block'],
+    [/जिला|जिले|district|jila/i, 'district'],
+    [/परिवार|सदस्य|family|household|parivar/i, 'household_size'],
+    [/शिक्षा|पढ़ाई|education|school|विद्यालय/i, 'education'],
+    [/आय|कमाई|income|salary|vetan|aay/i, 'income'],
+    [/खर्च|व्यय|cost|expense|kharch/i, 'expenditure'],
+    [/गाय|cow|gaay/i, 'cow_count'],
+    [/भैंस|buffalo|bhains/i, 'buffalo_count'],
+    [/बकरी|goat|bakri/i, 'goat_count'],
+    [/भेड़|sheep|bhed/i, 'sheep_count'],
+    [/मुर्गी|poultry|murgi/i, 'poultry_count'],
+    [/दूध|दुग्ध|milk|dudh/i, 'milk_yield'],
+    [/चिकित्सा|डॉक्टर|टीका|vet|vaccine|hospital|स्वास्थ्य|health|बीमारी|disease/i, 'health_service'],
+    [/पशुधन|पशुपालन|पशु|livestock|animal/i, 'livestock'],
+    [/फसल|crop|fasal/i, 'crop'],
+    [/भूमि|जमीन|खेत|land|area|khet/i, 'land_area'],
+    [/सिंचाई|irrigation|sinchai/i, 'irrigation'],
+    [/योजना|scheme|yojana|सरकारी/i, 'govt_scheme'],
+    [/आजीविका|रोजगार|व्यवसाय|livelihood|occupation|job|business/i, 'livelihood'],
+    [/पानी|पेयजल|जल|water|pani/i, 'water_source'],
+    [/बिजली|electricity|bijli|power|solar/i, 'electricity'],
+    [/सड़क|road|sadak|परिवहन|traffic|transport|vehicle|वाहन/i, 'transport_traffic'],
+    [/शोर|ध्वनि|noise|प्रदूषण|pollution/i, 'pollution_level'],
+    [/मास्क|mask/i, 'mask_usage'],
+    [/शौचालय|toilet|sanitation/i, 'toilet_facility'],
+    [/इंटरनेट|internet|मोबाइल|mobile|digital|phone|बैंक|bank|upi/i, 'digital_access'],
+    [/वर्षा|बारिश|rainfall|climate|जलवायु|तापमान|temperature/i, 'climate'],
+    [/सुझाव|suggestion|समस्या|problem|challenge|टिप्पणी|remark/i, 'remarks'],
+    [/दूरी|distance|duri/i, 'distance_km'],
+    [/प्रतिशत|percent|%/i, 'percentage'],
+    [/तारीख|तिथि|date|tarikh/i, 'date'],
+    [/समय|time|samay/i, 'time'],
+    [/जीपीएस|gps|location|स्थान/i, 'gps_location'],
+    [/फोटो|photo|image|तस्वीर/i, 'photo'],
+    [/हस्ताक्षर|signature|sign/i, 'signature'],
+    [/संतुष्टि|satisfaction|rating|गुणवत्ता|quality/i, 'rating'],
+    [/छात्र|student|विद्यार्थी/i, 'students'],
+    [/शिक्षक|teacher|अध्यापक/i, 'teachers'],
+    [/पर्यटक|पर्यटन|tourist|tourism/i, 'tourism'],
+    [/प्रवास|migration|पलायन/i, 'migration'],
+    [/कचरा|waste|garbage|सफाई/i, 'waste_management'],
+    [/महिला|women|स्त्री/i, 'women_indicator'],
+    [/ऋण|कर्ज|loan|credit|सब्सिडी|subsidy/i, 'credit_loan'],
+    [/कीमत|मूल्य|भाव|price|rate|fee|किराया|rent/i, 'amount_inr'],
+    [/भोजन|आहार|खाना|meal|food|nutrition|पोषण/i, 'food_meal'],
+  ];
+
+  let base = asciiBase;
+  if (!base || base === 'var_field') {
+    const hit = semanticMap.find(([re]) => re.test(item));
+    base = hit ? hit[1] : `q_${idx + 1}`;
+  }
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${base}_${suffix++}`;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+/**
+ * Smartly crafts a single tailored question directly from one requested item/phrase —
+ * preserving the user's language (Hindi / English / Hinglish) and matching the exact best field type & options!
+ */
+function buildQuestionFromItem(
+  item: string,
+  secId: string,
+  order: number,
+  usedVars: Set<string>,
+  promptIsHindi: boolean
+): QuestionDef {
+  const varName = makeVarName(item, order, usedVars);
+  const raw = item.trim();
+  const itemIsHindi = isHindiText(raw) || promptIsHindi;
+
+  // Check for inline explicit options: e.g. "Gender (Male/Female/Other)" or "Fuel (LPG, Wood, Solar)"
+  let cleanLabel = raw;
+  let explicitOptions: QuestionOption[] | undefined;
+  const optParen = raw.match(/\(([^)]{2,120})\)\s*[?:.]*$/);
+  if (optParen?.[1] && /[\/,]/.test(optParen[1])) {
+    const parts = optParen[1].split(/[\/,]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2 && parts.length <= 12) {
+      explicitOptions = parts.map((p, i) => ({
+        code: slugifyVariableName(p) !== 'var_field' ? slugifyVariableName(p) : `opt_${i + 1}`,
+        label: p,
+      }));
+      cleanLabel = raw.replace(optParen[0], '').trim();
     }
   }
 
-  // Fallback: if prompt is very short/custom, still create a custom topic section based on the prompt keywords
-  const customOnly = matchedBlueprints.length === 1;
-  if (customOnly) {
-    const tokens = clean.split(/[\s,।;]+/).filter((t) => t.length > 3).slice(0, 4);
-    const label = tokens.join(' ') || 'Core Research';
-    matchedBlueprints.push({
-      id: 'custom_core',
-      keywords: [],
-      titleEn: `Core Research Variables (${label})`,
-      titleHi: `मुख्य शोध चर (${label})`,
-      category: 'Custom Research',
-      buildQuestions: (secId, next) => [
-        mkQ(secId, next(), 'long_text', `${slugifyVariableName(label)}_overview`, `Primary observations related to: ${clean.slice(0, 120)}`, 'प्रमुख अवलोकन विवरण'),
-        mkQ(secId, next(), 'single_choice', 'perceived_status', 'Overall Current Status / Condition', 'वर्तमान स्थिति का मूल्यांकन', {
-          options: opts([['VeryGood', 'Very Good', 'बहुत अच्छा'], ['Good', 'Good', 'अच्छा'], ['Average', 'Average', 'सामान्य'], ['Poor', 'Poor', 'खराब']]),
-        }),
-        mkQ(secId, next(), 'rating_scale', 'severity_rating', 'Severity / Priority Rating (1–5)', 'प्राथमिकता / गंभीरता रेटिंग (1–5)', { scaleMin: 1, scaleMax: 5 }),
-        mkQ(secId, next(), 'currency', 'economic_impact_inr', 'Estimated Economic Value / Impact', 'अनुमानित आर्थिक मूल्य / प्रभाव', { unit: 'INR (₹)' }),
-        mkQ(secId, next(), 'multiple_observations', 'custom_observations', 'Multiple Field Observations', 'बहु क्षेत्रीय अवलोकन', {
-          repeatGroupKey: 'Observation_Records',
-          repeatFields: DEFAULT_REPEAT_FIELDS_MAP.multiple_observations,
-        }),
-      ],
-    });
+  const extra: Partial<QuestionDef> = {};
+  let type: QuestionType = 'short_text';
+  let label = cleanLabel;
+  let labelHi = itemIsHindi ? cleanLabel : undefined;
+
+  const isAlreadyQuestion = /\?$/.test(raw) || /^(क्या|कब|कहाँ|कैसे|कितना|कितने|कौन|does|do|is|are|have|has|how|what|which|when|where|why|kya|kitna|kitne|kaun)/i.test(raw);
+
+  if (explicitOptions) {
+    type = explicitOptions.length === 2 && explicitOptions.some((o) => /^(yes|हाँ|haan)$/i.test(o.label))
+      ? 'yes_no'
+      : /select\s*all|tick\s*all|multiple|कई|सभी|कौन[\s\-]*कौन/i.test(raw)
+        ? 'multiple_choice'
+        : 'single_choice';
+    extra.options = explicitOptions;
+    if (!isAlreadyQuestion) label = `${cleanLabel}`;
+  } else if (/^(?:क्या(?=\s|$)|(?:kya|does|do|is|are|have|has)\b)/i.test(raw)) {
+    type = 'yes_no';
+    extra.options = opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]);
+    label = raw.endsWith('?') ? raw : `${raw}?`;
+  } else if (/\bgps\b|जीपीएस|latitude|longitude|अक्षांश|देशांतर|coordinates/i.test(raw)) {
+    type = 'gps';
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} का जीपीएस स्थान (GPS)` : `GPS Location of ${cleanLabel}`;
+  } else if (/signature|हस्ताक्षर|consent\s*sign/i.test(raw)) {
+    type = 'signature';
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} (हस्ताक्षर)` : `${cleanLabel} (Signature)`;
+  } else if (/photo|image|फोटो|तस्वीर|चित्र/i.test(raw)) {
+    type = 'image';
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} (फोटो अपलोड करें)` : `${cleanLabel} (Photo Upload)`;
+  } else if (/date\s*(&|and)?\s*time|तिथि\s*(एवं|और)\s*समय/i.test(raw)) {
+    type = 'datetime';
+  } else if (/\bdate\b|तिथि|तारीख|tarikh|dob|जन्म\s*तिथि/i.test(raw)) {
+    type = 'date';
+  } else if (/\btime\b|समय|samay|duration\s*\(?(?:hr|min)/i.test(raw)) {
+    type = /commute|travel|समय\s*अवधि|duration|minutes|hours|घंटे|मिनट/i.test(raw) ? 'integer' : 'time';
+    if (type === 'integer') extra.unit = /hour|घंट/i.test(raw) ? 'hours' : 'minutes';
+  } else if (/पशुओं\s*का\s*विवरण|पशुधन\s*विवरण|livestock\s*(?:details|table|records|roster)/i.test(raw)) {
+    type = 'livestock_records';
+    extra.repeatGroupKey = 'Livestock_Records';
+    extra.repeatFields = DEFAULT_REPEAT_FIELDS_MAP.livestock_records;
+  } else if (/परिवार\s*के\s*सदस्यों|household\s*members|family\s*roster/i.test(raw)) {
+    type = 'household_members';
+    extra.repeatGroupKey = 'Household_Members';
+    extra.repeatFields = DEFAULT_REPEAT_FIELDS_MAP.household_members;
+  } else if (/फसल\s*विवरण|crop\s*(?:details|table|records)/i.test(raw)) {
+    type = 'agricultural_records';
+    extra.repeatGroupKey = 'Agricultural_Records';
+    extra.repeatFields = DEFAULT_REPEAT_FIELDS_MAP.agricultural_records;
+  } else if (/(?:\b(?:cow|buffalo|goat|sheep|pig|poultry|ox|calf|heifer)s?\b|गाय|भैंस|बकरी|भेड़|सुअर|मुर्गी|बैल|बछड़ा)/i.test(raw) && !/breed|नस्ल|milk|दूध|दुग्ध|income|आय/i.test(raw)) {
+    type = 'integer';
+    extra.min = 0;
+    extra.unit = 'count';
+    if (!isAlreadyQuestion) {
+      label = itemIsHindi ? `${cleanLabel} की संख्या` : `Number of ${cleanLabel}`;
+    }
+  } else if (/लिंग|gender|sex/i.test(raw)) {
+    type = 'single_choice';
+    extra.options = opts([['Male', 'Male', 'पुरुष'], ['Female', 'Female', 'महिला'], ['Other', 'Other', 'अन्य']]);
+  } else if (/शिक्षा|शैक्षिक|education|literacy|पढ़ाई/i.test(raw)) {
+    type = 'dropdown';
+    extra.options = opts([
+      ['Illiterate', 'Illiterate', 'निरक्षर'],
+      ['Primary', 'Primary (1–5)', 'प्राथमिक'],
+      ['Middle', 'Middle (6–8)', 'उच्च प्राथमिक'],
+      ['HighSchool', 'High School (9–10)', 'हाई स्कूल'],
+      ['Intermediate', 'Intermediate (11–12)', 'इंटरमीडिएट'],
+      ['GraduatePlus', 'Graduate & Above', 'स्नातक एवं अधिक'],
+    ]);
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} (शैक्षिक स्तर)` : `Highest ${cleanLabel}`;
+  } else if (/सामाजिक\s*वर्ग|जाति|category|caste/i.test(raw)) {
+    type = 'dropdown';
+    extra.options = opts([
+      ['General', 'General', 'सामान्य'],
+      ['OBC', 'OBC', 'अन्य पिछड़ा वर्ग'],
+      ['SC', 'SC', 'अनुसूचित जाति'],
+      ['ST', 'ST', 'अनुसूचित जनजाति'],
+    ]);
+  } else if (/आय|कमाई|खर्च|व्यय|कीमत|मूल्य|किराया|ऋण|कर्ज|सब्सिडी|\b(?:income|salary|earning|expenditure|cost|price|fee|rent|profit|loss|loan|subsidy|aay|kamai|kharch|vyay|karj|vetan|pagar|keemat|kiraya|inr|rs\.?)\b|₹/i.test(raw)) {
+    type = 'currency';
+    extra.min = 0;
+    extra.unit = 'INR (₹)';
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} (रुपये में)` : `${cleanLabel} (INR ₹)`;
+  } else if (/%|\bpercent(?:age)?\b|प्रतिशत|share\s*of/i.test(raw)) {
+    type = 'percentage';
+    extra.min = 0;
+    extra.max = 100;
+    extra.unit = '%';
+  } else if (/दूध|दुग्ध|उपज|भूमि|जमीन|क्षेत्रफल|दूरी|वजन|वर्षा|तापमान|ध्वनि|\b(?:milk|yield|area|land|distance|weight|height|rainfall|temperature|noise|decibel|aqi|pm2|liters?|litres?|kg|km|hectares?|acres?|dB)\b/i.test(raw)) {
+    type = 'decimal';
+    extra.min = 0;
+    if (/milk|दूध|दुग्ध|liter|litre/i.test(raw)) extra.unit = 'Liters/day';
+    else if (/distance|दूरी|\bkm\b/i.test(raw)) extra.unit = 'km';
+    else if (/land|भूमि|जमीन|\barea\b|क्षेत्रफल|hectare/i.test(raw)) extra.unit = 'ha';
+    else if (/acre/i.test(raw)) extra.unit = 'acres';
+    else if (/noise|ध्वनि|decibel|\bdB\b/i.test(raw)) extra.unit = 'dB';
+    else if (/temperature|तापमान/i.test(raw)) extra.unit = '°C';
+    else if (/rainfall|वर्षा/i.test(raw)) extra.unit = 'mm';
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel}` : `${cleanLabel}`;
+  } else if (/आयु|उम्र|संख्या|कितने|सदस्य|छात्र|शिक्षक|कमरे|वाहन|दिन|\b(?:age|umar|number|count|how\s*many|members|students|teachers|rooms|days)\b/i.test(raw)) {
+    type = 'integer';
+    extra.min = 0;
+    if (/आयु|उम्र|\bage\b|\bumar\b/i.test(raw)) {
+      extra.min = 1;
+      extra.max = 120;
+      extra.unit = 'years';
+    }
+  } else if (/सामाजिक[\s\-]*आर्थिक|socio[\s\-]*economic/i.test(raw)) {
+    type = 'single_choice';
+    extra.options = opts([
+      ['High', 'High / Above Average', 'उच्च'],
+      ['Middle', 'Middle Class', 'मध्यम'],
+      ['LowerMiddle', 'Lower Middle', 'निम्न मध्यम'],
+      ['Low', 'Low / BPL', 'निम्न / बीपीएल'],
+    ]);
+    if (!isAlreadyQuestion) label = itemIsHindi ? `${cleanLabel} का स्तर` : `${cleanLabel} Status`;
+  } else if (/संतुष्टि|गुणवत्ता|स्तर|सुविधा|उपलब्धता|प्रदर्शन|स्थिति|\b(?:satisfaction|rating|quality|severity|level|facilit(?:y|ies)|access|availability|performance|condition|status)\b/i.test(raw)) {
+    if (/शौचालय|बिजली|मास्क|इंटरनेट|स्मार्ट\s*क्लास|बैंक|टीका|\b(?:toilet|electricity|mask|internet|smart\s*class|bank|vaccin)\b/i.test(raw)) {
+      type = 'yes_no';
+      extra.options = opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]);
+      if (!isAlreadyQuestion) {
+        label = itemIsHindi ? `क्या ${cleanLabel} उपलब्ध / उपयोग में है?` : `Is ${cleanLabel} available / used?`;
+      }
+    } else {
+      type = 'rating_scale';
+      extra.scaleMin = 1;
+      extra.scaleMax = 5;
+      extra.scaleMinLabel = itemIsHindi ? 'बहुत खराब' : 'Very Poor';
+      extra.scaleMaxLabel = itemIsHindi ? 'बहुत अच्छा' : 'Excellent';
+      if (!isAlreadyQuestion) {
+        label = itemIsHindi ? `${cleanLabel} (1–5 रेटिंग)` : `${cleanLabel} (Rate 1–5)`;
+      }
+    }
+  } else if (/मास्क|mask|शौचालय|toilet|बिजली|electricity|टीका|vaccination|smart\s*class|इंटरनेट|internet|upi|मोबाइल\s*बैंकिंग|बीमा|insurance|राशन|ration|tractor|ट्रैक्टर/i.test(raw)) {
+    type = 'yes_no';
+    extra.options = opts([['Yes', 'Yes', 'हाँ'], ['No', 'No', 'नहीं']]);
+    if (!isAlreadyQuestion) {
+      const noun = cleanLabel.replace(/\s+(?:usage|use|उपयोग|प्रयोग)$/i, '').trim() || cleanLabel;
+      label = itemIsHindi
+        ? `क्या ${noun} का उपयोग / उपलब्धता है?`
+        : /\b(?:usage|use)\b/i.test(cleanLabel)
+          ? `Do you use ${noun}?`
+          : `Do you have / use ${noun}?`;
+    }
+  } else if (/योजना|scheme|schemes/i.test(raw)) {
+    type = 'multiple_choice';
+    extra.allowOtherSpecify = true;
+    extra.options = opts([
+      ['PMKISAN', 'PM-KISAN', 'पीएम-किसान'],
+      ['PMAY', 'PM Awas Yojana', 'पीएम आवास योजना'],
+      ['MGNREGA', 'MGNREGA', 'मनरेगा'],
+      ['NRLM_SHG', 'NRLM / SHG', 'स्वयं सहायता समूह'],
+      ['Dairy_Subsidy', 'Dairy / Livestock Subsidy', 'डेयरी / पशुधन सब्सिडी'],
+    ]);
+    if (!isAlreadyQuestion) label = itemIsHindi ? `प्राप्त ${cleanLabel} चुनें` : `Select ${cleanLabel} availed`;
+  } else if (/वाहन|vehicle|transport|परिवहन|साधन/i.test(raw)) {
+    type = 'single_choice';
+    extra.allowOtherSpecify = true;
+    extra.options = opts([
+      ['Walk_Bicycle', 'Walk / Bicycle', 'पैदल / साइकिल'],
+      ['TwoWheeler', 'Two-Wheeler', 'दोपहिया'],
+      ['Auto_ERickshaw', 'Auto / E-Rickshaw', 'ऑटो / ई-रिक्शा'],
+      ['Bus_Public', 'Bus / Public Transport', 'बस / सार्वजनिक वाहन'],
+      ['Car', 'Car / Private Vehicle', 'कार / निजी वाहन'],
+    ]);
+  } else if (/सिंचाई|irrigation|sinchai/i.test(raw)) {
+    type = 'dropdown';
+    extra.allowOtherSpecify = true;
+    extra.options = opts([
+      ['Canal', 'Canal', 'नहर'],
+      ['Tubewell', 'Tubewell / Borewell', 'नलकूप / बोरवेल'],
+      ['Pond', 'Pond / Tank', 'तालाब'],
+      ['Rainfed', 'Rainfed', 'वर्षा आधारित'],
+    ]);
+  } else if (/पानी|पेयजल|water\s*source|drinking\s*water/i.test(raw)) {
+    type = 'single_choice';
+    extra.allowOtherSpecify = true;
+    extra.options = opts([
+      ['Piped', 'Piped Tap Water', 'नल का पानी'],
+      ['Handpump', 'Handpump', 'हैंडपंप'],
+      ['Borewell', 'Borewell', 'बोरवेल'],
+      ['Well_Pond', 'Well / Pond', 'कुआँ / तालाब'],
+    ]);
+  } else if (/आजीविका|व्यवसाय|occupation|livelihood|rozgar/i.test(raw)) {
+    type = 'single_choice';
+    extra.allowOtherSpecify = true;
+    extra.options = opts([
+      ['Agriculture', 'Agriculture', 'कृषि'],
+      ['Livestock', 'Livestock / Dairy', 'पशुपालन'],
+      ['Wage', 'Daily Wage', 'मजदूरी'],
+      ['Business', 'Business / Shop', 'व्यवसाय'],
+      ['Job', 'Salaried Job', 'नौकरी'],
+    ]);
+  } else if (/सुझाव|suggestion|समस्या|problem|challenge|issues?|symptoms?|बीमारी|लक्षण|कारण|reason|टिप्पणी|remark|feedback|impact|प्रभाव|अनुभव|experience|describe|explain/i.test(raw)) {
+    type = 'long_text';
+    extra.placeholder = itemIsHindi ? 'विस्तार से उत्तर लिखें…' : 'Enter detailed response…';
+  } else {
+    type = 'short_text';
+    extra.placeholder = itemIsHindi ? `${cleanLabel} दर्ज करें` : `Enter ${cleanLabel}`;
   }
 
-  // Always include Verification & Consent at end
-  matchedBlueprints.push(TOPIC_BLUEPRINTS[TOPIC_BLUEPRINTS.length - 1]);
+  return {
+    id: generateId('q'),
+    sectionId: secId,
+    order,
+    type,
+    variableName: varName,
+    exportColumnName: varName,
+    label: label.trim(),
+    labelHi: labelHi ? labelHi.trim() : undefined,
+    required: /\*/.test(raw),
+    ...extra,
+  };
+}
+
+/**
+ * Optional Gemini Free Tier AI generator (only runs when user explicitly provides their own free key).
+ */
+export async function generateQuestionnaireWithGemini(
+  prompt: string,
+  apiKey: string
+): Promise<GeneratedQuestionnaireDraft> {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+  const sys = `You are a survey questionnaire designer. Generate STRICT JSON matching ONLY what the user requested in their prompt. Do NOT add unrequested boilerplate questions.
+Allowed question types: short_text, long_text, integer, decimal, currency, percentage, date, time, datetime, yes_no, single_choice, multiple_choice, dropdown, rating_scale, gps, image, signature.
+Return ONLY valid JSON (no markdown fences) with shape:
+{"title":"...","titleHi":"...","category":"...","sections":[{"title":"...","titleHi":"...","questions":[{"label":"...","labelHi":"...","variableName":"snake_case","type":"...","required":false,"unit":"","options":[{"code":"a","label":"...","labelHi":"..."}]}]}]}`;
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: `${sys}\n\nUSER PROMPT:\n${prompt}` }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Gemini API HTTP ${resp.status}: ${errText.slice(0, 180)}`);
+  }
+  const payload = await resp.json() as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const jsonText = payload.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const parsed = JSON.parse(jsonText) as {
+    title?: string;
+    titleHi?: string;
+    category?: string;
+    sections?: Array<{
+      title: string;
+      titleHi?: string;
+      questions?: Array<{
+        label: string;
+        labelHi?: string;
+        variableName?: string;
+        type?: QuestionType;
+        required?: boolean;
+        unit?: string;
+        options?: QuestionOption[];
+      }>;
+    }>;
+  };
 
   const sections: FormSection[] = [];
   const questions: QuestionDef[] = [];
   const usedVars = new Set<string>();
 
-  matchedBlueprints.forEach((bp, sIdx) => {
+  (parsed.sections || []).forEach((s, si) => {
     const secId = generateId('sec');
-    sections.push({
-      id: secId,
-      title: `${sIdx + 1}. ${bp.titleEn}`,
-      titleHi: `${sIdx + 1}. ${bp.titleHi}`,
-      order: sIdx,
-    });
-    let qIdx = 0;
-    const built = bp.buildQuestions(secId, () => qIdx++);
-    for (const q of built) {
-      // Ensure strictly unique variable names (zero duplicates!)
-      let vName = q.variableName;
-      let suffix = 2;
-      while (usedVars.has(vName)) {
-        vName = `${q.variableName}_${suffix++}`;
-      }
+    sections.push({ id: secId, title: s.title || `Section ${si + 1}`, titleHi: s.titleHi, order: si });
+    (s.questions || []).forEach((q, qi) => {
+      const baseVar = slugifyVariableName(q.variableName || q.label || `q_${si}_${qi}`);
+      let vName = baseVar;
+      let n = 2;
+      while (usedVars.has(vName)) vName = `${baseVar}_${n++}`;
       usedVars.add(vName);
-      questions.push({ ...q, variableName: vName, exportColumnName: vName });
-    }
+      questions.push({
+        id: generateId('q'),
+        sectionId: secId,
+        order: qi,
+        type: q.type || 'short_text',
+        variableName: vName,
+        exportColumnName: vName,
+        label: q.label,
+        labelHi: q.labelHi,
+        required: Boolean(q.required),
+        unit: q.unit || undefined,
+        options: q.options?.length ? q.options : undefined,
+      });
+    });
   });
 
-  const isLivestock = seenIds.has('livestock');
-  const isAgri = seenIds.has('agriculture');
-  const category = isLivestock ? 'Livestock Geography' : isAgri ? 'Agricultural Geography' : 'Rural & Social Geography';
-
-  const titlePrefix = studyArea ? `${studyArea} — ` : '';
-  const mainTitle = isLivestock
-    ? `${titlePrefix}Rural Livestock & Development Survey Questionnaire`
-    : isAgri
-      ? `${titlePrefix}Agricultural & Rural Livelihood Survey`
-      : `${titlePrefix}Research Field Survey Questionnaire`;
-  const mainTitleHi = isLivestock
-    ? `${studyArea ? `${studyArea} — ` : ''}ग्रामीण पशुपालन एवं ग्रामीण विकास सर्वेक्षण प्रश्नावली`
-    : isAgri
-      ? `${studyArea ? `${studyArea} — ` : ''}कृषि एवं ग्रामीण आजीविका सर्वेक्षण प्रश्नावली`
-      : `${studyArea ? `${studyArea} — ` : ''}क्षेत्रीय शोध सर्वेक्षण प्रश्नावली`;
+  if (questions.length === 0) {
+    throw new Error('AI returned zero questions — falling back to built-in prompt parser.');
+  }
 
   return {
-    title: mainTitle,
-    titleHi: mainTitleHi,
-    description: `Generated locally from prompt: "${clean.slice(0, 220)}"`,
-    studyAreaDetected: studyArea,
-    category,
+    title: parsed.title || 'Custom Survey Questionnaire',
+    titleHi: parsed.titleHi || parsed.title || 'कस्टम सर्वेक्षण प्रश्नावली',
+    description: `Generated strictly from prompt via Gemini AI: "${prompt.slice(0, 200)}"`,
+    studyAreaDetected: extractStudyArea(prompt),
+    category: parsed.category || 'Custom Research',
     sections,
     questions,
-    detectedTopics: matchedBlueprints.filter((b) => b.id !== 'consent').map((b) => b.titleEn),
+    detectedTopics: sections.map((s) => s.title),
     notes: [
-      'Generated 100% offline using the built-in zero-cost Research Prompt Engine (no paid AI API used).',
-      'Saved ONLY as a Draft after your review — edit any question, option, logic, or Hindi label freely.',
-      `Included ${sections.length} structured sections and ${questions.length} unique questions with conditional & calculated fields.`,
+      'Generated strictly from your prompt using your optional Google Gemini API key.',
+      'Saved ONLY as a Draft — review & edit before publishing.',
     ],
+    modeUsed: 'gemini_ai',
+  };
+}
+
+/**
+ * Zero-cost, offline, STRICTLY PROMPT-FAITHFUL Questionnaire Generator.
+ * Builds ONLY the sections & questions described in the user's prompt — NEVER injects fixed unrelated templates!
+ */
+export function generateQuestionnaireFromPrompt(
+  prompt: string,
+  options: GeneratePromptOptions = {}
+): GeneratedQuestionnaireDraft {
+  const clean = prompt.trim();
+  const promptIsHindi = isHindiText(clean);
+  const studyArea = extractStudyArea(clean);
+  const requestedCount = extractRequestedCount(clean);
+  const { items, titleHint, explicitList } = splitPromptIntoItems(clean);
+
+  // Use the exact prompt items!
+  let finalItems = items.length > 0 ? items : [clean];
+  if (requestedCount && finalItems.length > requestedCount) {
+    finalItems = finalItems.slice(0, requestedCount);
+  }
+
+  const sections: FormSection[] = [];
+  const questions: QuestionDef[] = [];
+  const usedVars = new Set<string>();
+
+  // Optional standard Respondent Identification (ONLY when user explicitly checks it!)
+  if (options.includeStandardMeta) {
+    const metaId = generateId('sec');
+    sections.push({
+      id: metaId,
+      title: '1. Respondent Identification',
+      titleHi: '1. उत्तरदाता पहचान',
+      order: sections.length,
+    });
+    const metaQs: QuestionDef[] = [
+      { id: generateId('q'), sectionId: metaId, order: 0, type: 'short_text', variableName: 'respondent_name', exportColumnName: 'respondent_name', label: 'Name of Respondent', labelHi: 'उत्तरदाता का नाम', required: true, isPersonalIdentifier: true },
+      { id: generateId('q'), sectionId: metaId, order: 1, type: 'integer', variableName: 'respondent_age', exportColumnName: 'respondent_age', label: 'Age', labelHi: 'आयु', required: false, min: 1, max: 120, unit: 'years' },
+      { id: generateId('q'), sectionId: metaId, order: 2, type: 'single_choice', variableName: 'gender', exportColumnName: 'gender', label: 'Gender', labelHi: 'लिंग', required: false, options: opts([['Male', 'Male', 'पुरुष'], ['Female', 'Female', 'महिला'], ['Other', 'Other', 'अन्य']]) },
+      { id: generateId('q'), sectionId: metaId, order: 3, type: 'gps', variableName: 'site_gps', exportColumnName: 'site_gps', label: 'GPS Location', labelHi: 'जीपीएस स्थान', required: false },
+    ];
+    metaQs.forEach((q) => {
+      usedVars.add(q.variableName);
+      questions.push(q);
+    });
+  }
+
+  // Group prompt items cleanly (1 section if <= 8 items, split into balanced sections if larger)
+  const chunkSize = finalItems.length > 10 ? Math.ceil(finalItems.length / 2) : finalItems.length;
+  for (let start = 0; start < finalItems.length; start += chunkSize) {
+    const slice = finalItems.slice(start, start + chunkSize);
+    const secId = generateId('sec');
+    const secNum = sections.length + 1;
+    const sampleHeading = slice.slice(0, 2).join(' & ').slice(0, 50);
+    sections.push({
+      id: secId,
+      title: start === 0 && !options.includeStandardMeta
+        ? `${secNum}. ${titleHint ? titleHint.slice(0, 55) : sampleHeading}`
+        : `${secNum}. ${sampleHeading}`,
+      titleHi: promptIsHindi ? `${secNum}. ${titleHint && start === 0 ? titleHint.slice(0, 55) : sampleHeading}` : undefined,
+      order: sections.length,
+    });
+
+    slice.forEach((item, idx) => {
+      const q = buildQuestionFromItem(item, secId, idx, usedVars, promptIsHindi);
+      questions.push(q);
+    });
+  }
+
+  // Optional Consent section (ONLY if user explicitly checked it!)
+  if (options.includeStandardMeta) {
+    const cId = generateId('sec');
+    const secNum = sections.length + 1;
+    sections.push({ id: cId, title: `${secNum}. Verification & Consent`, titleHi: `${secNum}. सत्यापन एवं सहमति`, order: sections.length });
+    const sigVar = 'respondent_signature';
+    usedVars.add(sigVar);
+    questions.push({
+      id: generateId('q'), sectionId: cId, order: 0, type: 'signature',
+      variableName: sigVar, exportColumnName: sigVar,
+      label: 'Respondent Consent Signature', labelHi: 'उत्तरदाता सहमति हस्ताक्षर',
+      required: false, isPersonalIdentifier: true,
+    });
+  }
+
+  // Dynamic title built straight from the user's prompt (NEVER hardcoded to Livestock!)
+  const dynamicTopic = (titleHint || finalItems.slice(0, 3).join(', ')).replace(/[,:;।]+$/, '').trim().slice(0, 75) || 'Custom Research Survey';
+  const title = studyArea && !dynamicTopic.toLowerCase().includes(studyArea.toLowerCase())
+    ? `${studyArea} — ${dynamicTopic}`
+    : dynamicTopic;
+
+  const detectedCategory = /पशुधन|livestock|dairy|गाय|भैंस|बकरी|cow|buffalo|goat/i.test(clean)
+    ? 'Livestock Geography'
+    : /कृषि|agriculture|farm|crop|फसल|किसान/i.test(clean)
+      ? 'Agricultural Geography'
+      : /traffic|pollution|urban|noise|शहर|प्रदूषण|ट्रैफिक/i.test(clean)
+        ? 'Urban & Environmental Geography'
+        : /school|education|teacher|student|शिक्षा|विद्यालय|छात्र/i.test(clean)
+          ? 'Education & Social Research'
+          : /health|hospital|disease|स्वास्थ्य|रोग/i.test(clean)
+            ? 'Health Geography'
+            : /water|जल|पानी|climate|जलवायु/i.test(clean)
+              ? 'Water & Climate Research'
+              : 'Custom Research';
+
+  return {
+    title,
+    titleHi: promptIsHindi ? title : '',
+    description: `Built strictly from your prompt (${finalItems.length} requested item(s)${explicitList ? ', exact list' : ''}): "${clean.slice(0, 220)}"`,
+    studyAreaDetected: studyArea,
+    category: detectedCategory,
+    sections,
+    questions,
+    detectedTopics: finalItems,
+    notes: [
+      `Generated strictly from the ${finalItems.length} item(s) you wrote in your prompt — zero unrelated template questions added.`,
+      '100% free & offline. For even deeper natural-language AI drafting, you may optionally enter a free Google Gemini API key.',
+      'Saved ONLY as a Draft — review, edit, add, or remove any question freely.',
+    ],
+    modeUsed: 'prompt_parser',
   };
 }

@@ -422,18 +422,97 @@ describe('Multi-Category Livestock System & 9-Sheet Excel Export', () => {
 });
 
 describe('Master Upgrade: Prompt Generator & Document Converter', () => {
-  it('generates Sitapur Hindi Livestock questionnaire with unique variables and conditional logic', async () => {
+  it('generates Sitapur Hindi Livestock questionnaire strictly from requested topics without unrequested boilerplate', async () => {
     const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
     const prompt =
       'मुझे सीतापुर जिले में ग्रामीण पशुपालन एवं ग्रामीण विकास के अध्ययन के लिए एक वैज्ञानिक प्रश्नावली तैयार करनी है। इसमें परिवार की सामाजिक-आर्थिक स्थिति, गाय, भैंस, बकरी, पशुओं की संख्या, दुग्ध उत्पादन, पशुपालन से आय, पशु चिकित्सा सुविधाएँ, सरकारी योजनाएँ और ग्रामीण आजीविका से संबंधित प्रश्न शामिल हों।';
     const draft = generateQuestionnaireFromPrompt(prompt);
-    expect(draft.sections.length).toBeGreaterThanOrEqual(3);
-    expect(draft.questions.length).toBeGreaterThanOrEqual(15);
+    expect(draft.modeUsed).toBe('prompt_parser');
     expect(draft.studyAreaDetected).toContain('सीतापुर');
+    expect(draft.questions.length).toBe(10);
     const vars = draft.questions.map((q) => q.variableName);
     expect(new Set(vars).size).toBe(vars.length);
-    expect(draft.questions.some((q) => Boolean(q.condition))).toBe(true);
-    expect(draft.questions.some((q) => q.type === 'livestock_records')).toBe(true);
+    expect(vars).not.toContain('gender');
+    expect(vars).not.toContain('respondent_signature');
+    expect(draft.questions.some((q) => q.label.includes('गाय') && q.type === 'integer')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('भैंस') && q.type === 'integer')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('बकरी') && q.type === 'integer')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('दुग्ध') && q.type === 'decimal')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('आय') && q.type === 'currency')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('सामाजिक-आर्थिक') && q.type === 'single_choice')).toBe(true);
+    expect(draft.questions.some((q) => q.label.includes('सरकारी योजनाएँ') && q.type === 'multiple_choice')).toBe(true);
+    expect(draft.questions.some((q) => q.variableName === 'health_service')).toBe(true);
+  });
+
+  it('produces completely different questionnaires for different prompts (Urban Traffic vs Livestock)', async () => {
+    const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
+    const urban = generateQuestionnaireFromPrompt(
+      'Create a field survey in Lucknow covering commute time, vehicle type, noise level in dB, mask usage, and respiratory issues.'
+    );
+    expect(urban.studyAreaDetected).toBe('Lucknow');
+    expect(urban.questions.length).toBe(5);
+    const combinedLabels = urban.questions.map((q) => q.label.toLowerCase()).join(' ');
+    expect(combinedLabels).not.toContain('livestock');
+    expect(combinedLabels).not.toContain('cow');
+    expect(combinedLabels).not.toContain('buffalo');
+    expect(combinedLabels).not.toContain('milk');
+
+    const noise = urban.questions.find((q) => q.variableName.includes('noise_level'));
+    expect(noise?.type).toBe('decimal');
+    expect(noise?.unit).toBe('dB');
+
+    const mask = urban.questions.find((q) => q.variableName.includes('mask_usage'));
+    expect(mask?.type).toBe('yes_no');
+
+    const vehicle = urban.questions.find((q) => q.variableName.includes('vehicle'));
+    expect(vehicle?.type).toBe('single_choice');
+
+    const commute = urban.questions.find((q) => q.variableName === 'commute_time');
+    expect(commute?.type).toBe('integer');
+    expect(commute?.unit).toBe('minutes');
+    expect(urban.questions.some((q) => q.variableName === 'respiratory_issues')).toBe(true);
+    expect(mask?.label).toBe('Do you use mask?');
+  });
+
+  it('preserves exact wording, order, and inline bracket options for numbered lists', async () => {
+    const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
+    const draft = generateQuestionnaireFromPrompt(
+      [
+        'Farm Check',
+        '1. Respondent Village Name',
+        '2. Total farmland in acres',
+        '3. Do you use drip irrigation?',
+        '4. Primary crop grown (Wheat/Rice/Sugarcane)',
+      ].join('\n')
+    );
+    expect(draft.questions.length).toBe(4);
+    expect(draft.questions[0].label).toContain('Respondent Village Name');
+    expect(draft.questions[1].type).toBe('decimal');
+    expect(draft.questions[2].type).toBe('yes_no');
+    expect(draft.questions[3].type).toBe('single_choice');
+    expect(draft.questions[3].options?.map((o) => o.label)).toEqual(['Wheat', 'Rice', 'Sugarcane']);
+  });
+
+  it('generates exact requested count for short Hinglish prompts and adds meta ONLY when requested', async () => {
+    const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
+    const shortDraft = generateQuestionnaireFromPrompt(
+      'Sirf 4 sawal: gaon ka naam, umar, kya bijli hai, varshik aay'
+    );
+    expect(shortDraft.title.toLowerCase()).not.toBe('sirf 4');
+    expect(shortDraft.questions.length).toBe(4);
+    expect(shortDraft.questions[0].type).toBe('short_text');
+    expect(shortDraft.questions[1].type).toBe('integer');
+    expect(shortDraft.questions[2].type).toBe('yes_no');
+    expect(shortDraft.questions[3].type).toBe('currency');
+    expect(shortDraft.questions.some((q) => q.variableName === 'gender')).toBe(false);
+
+    const withMeta = generateQuestionnaireFromPrompt(
+      'Sirf 4 sawal: gaon ka naam, umar, kya bijli hai, varshik aay',
+      { includeStandardMeta: true }
+    );
+    expect(withMeta.questions.length).toBe(9); // 4 id + 4 prompt + 1 consent signature
+    expect(withMeta.questions.some((q) => q.variableName === 'gender')).toBe(true);
+    expect(withMeta.questions.some((q) => q.variableName === 'respondent_signature')).toBe(true);
   });
 
   it('converts pasted Hindi/English questionnaire verbatim preserving wording and marking reviewRequired', async () => {

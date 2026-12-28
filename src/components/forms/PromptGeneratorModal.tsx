@@ -1,18 +1,37 @@
 import React, { useState } from 'react';
-import { Check, Edit3, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Edit3,
+  KeyRound,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import {
   generateQuestionnaireFromPrompt,
+  generateQuestionnaireWithGemini,
   type GeneratedQuestionnaireDraft,
 } from '../../lib/promptGenerator';
 import type { QuestionDef, QuestionType } from '../../types';
+import { generateId } from '../../lib/security';
+import { slugifyVariableName } from '../../lib/logic';
 import { QUESTION_TYPE_CATALOG } from '../../data/presets';
 import { Modal } from '../ui/Common';
+
+const GEMINI_KEY_STORAGE = 'kumaramit_gemini_api_key';
 
 const EXAMPLE_PROMPT_HI =
   'मुझे सीतापुर जिले में ग्रामीण पशुपालन एवं ग्रामीण विकास के अध्ययन के लिए एक वैज्ञानिक प्रश्नावली तैयार करनी है। इसमें परिवार की सामाजिक-आर्थिक स्थिति, गाय, भैंस, बकरी, पशुओं की संख्या, दुग्ध उत्पादन, पशुपालन से आय, पशु चिकित्सा सुविधाएँ, सरकारी योजनाएँ और ग्रामीण आजीविका से संबंधित प्रश्न शामिल हों।';
 
-const EXAMPLE_PROMPT_EN =
-  'Create a PhD field survey questionnaire for agricultural geography and water resources in Barabanki district covering household socio-economic status, landholding, crop pattern, irrigation sources, groundwater depletion, climate change impact, and government schemes.';
+const EXAMPLE_PROMPT_URBAN =
+  'Create a field survey in Lucknow covering commute time, vehicle type, noise level in dB, mask usage, and respiratory issues.';
+
+const EXAMPLE_PROMPT_SHORT_HGL =
+  'Sirf 5 sawal: gaon ka naam, kisan ki umar, fasal ka naam, kya aapke paas tractor hai, varshik aay';
 
 interface PromptGeneratorModalProps {
   open: boolean;
@@ -27,12 +46,57 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
 }) => {
   const [prompt, setPrompt] = useState('');
   const [draft, setDraft] = useState<GeneratedQuestionnaireDraft | null>(null);
+  const [includeStandardMeta, setIncludeStandardMeta] = useState(false);
+  const [showAiOptions, setShowAiOptions] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState(() => {
+    try {
+      return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [generating, setGenerating] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const handleGenerate = () => {
-    if (!prompt.trim()) return;
-    const result = generateQuestionnaireFromPrompt(prompt);
-    setDraft(result);
+  const handlePromptChange = (val: string) => {
+    setPrompt(val);
+    if (draft) setDraft(null);
+    if (warning) setWarning(null);
+  };
+
+  const persistGeminiKey = (val: string) => {
+    setGeminiApiKey(val);
+    try {
+      if (val.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, val.trim());
+      else localStorage.removeItem(GEMINI_KEY_STORAGE);
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const handleGenerate = async () => {
+    const clean = prompt.trim();
+    if (!clean) return;
+    setWarning(null);
+    setGenerating(true);
+    try {
+      const key = geminiApiKey.trim();
+      if (key) {
+        try {
+          const aiDraft = await generateQuestionnaireWithGemini(clean, key);
+          setDraft(aiDraft);
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gemini request failed';
+          setWarning(`Optional Gemini AI unavailable (${msg}). Built strictly from your prompt using the free offline parser instead.`);
+        }
+      }
+      const result = generateQuestionnaireFromPrompt(clean, { includeStandardMeta });
+      setDraft(result);
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const updateQuestion = (qId: string, patch: Partial<QuestionDef>) => {
@@ -51,6 +115,32 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
     });
   };
 
+  const addQuestionToSection = (sectionId: string) => {
+    if (!draft) return;
+    const secQs = draft.questions.filter((q) => q.sectionId === sectionId);
+    const used = new Set(draft.questions.map((q) => q.variableName));
+    let n = draft.questions.length + 1;
+    let varName = `custom_q_${n}`;
+    while (used.has(varName)) {
+      n += 1;
+      varName = slugifyVariableName(`custom_q_${n}`);
+    }
+    const newQ: QuestionDef = {
+      id: generateId('q'),
+      sectionId,
+      order: secQs.length,
+      type: 'short_text',
+      variableName: varName,
+      exportColumnName: varName,
+      label: 'New Question',
+      required: false,
+    };
+    setDraft({
+      ...draft,
+      questions: [...draft.questions, newQ],
+    });
+  };
+
   const handleSave = async () => {
     if (!draft) return;
     setSaving(true);
@@ -58,6 +148,7 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
       await onSaveDraft(draft);
       setPrompt('');
       setDraft(null);
+      setWarning(null);
       onClose();
     } finally {
       setSaving(false);
@@ -66,6 +157,7 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
 
   const handleReset = () => {
     setDraft(null);
+    setWarning(null);
   };
 
   return (
@@ -73,7 +165,7 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
       open={open}
       onClose={onClose}
       title="Create Questionnaire Using Prompt"
-      subtitle="Zero-cost offline Hindi / English / Hinglish questionnaire generator. Always previews first and saves ONLY as a Draft."
+      subtitle="Builds ONLY what you write in your prompt (Hindi, English, or Hinglish). Always previews first and saves ONLY as a Draft."
       size="xl"
       footer={
         draft ? (
@@ -102,12 +194,12 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={!prompt.trim()}
+              disabled={!prompt.trim() || generating}
               onClick={handleGenerate}
               className="ka-btn-primary"
             >
-              <Sparkles className="w-4 h-4" />
-              Generate Preview
+              {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              {generating ? 'Generating…' : 'Generate Preview'}
             </button>
           </>
         )
@@ -116,44 +208,124 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
       {!draft ? (
         <div className="space-y-4">
           <div>
-            <label className="ka-label">Describe your research questionnaire (Hindi, English, or Hinglish)</label>
+            <label className="ka-label">
+              Write exact questions or topics (comma-separated, numbered list, or sentence)
+            </label>
             <textarea
               className="ka-textarea min-h-[140px] text-sm"
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="उदाहरण: मुझे सीतापुर जिले में ग्रामीण पशुपालन एवं ग्रामीण विकास के अध्ययन के लिए एक वैज्ञानिक प्रश्नावली तैयार करनी है..."
+              onChange={(e) => handlePromptChange(e.target.value)}
+              placeholder={
+                'Example 1: Sirf 5 sawal: gaon ka naam, kisan ki umar, fasal ka naam, kya aapke paas tractor hai, varshik aay\n\nExample 2:\n1. Respondent village name\n2. Daily commute time (minutes)\n3. Primary vehicle (Walk/Bike/Car/Bus)\n4. Noise level in dB'
+              }
               autoFocus
             />
           </div>
 
+          <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={includeStandardMeta}
+              onChange={(e) => setIncludeStandardMeta(e.target.checked)}
+            />
+            <span>
+              <strong>Also add standard Respondent Name / Age / Gender / GPS / Consent fields</strong>
+              <span className="block text-[11px] text-slate-500">
+                Leave unchecked to generate strictly ONLY the questions written in your prompt.
+              </span>
+            </span>
+          </label>
+
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Quick Example Prompts:</p>
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Try 3 Different Example Prompts:</p>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 className="ka-btn-secondary text-xs py-1.5"
-                onClick={() => setPrompt(EXAMPLE_PROMPT_HI)}
+                onClick={() => handlePromptChange(EXAMPLE_PROMPT_HI)}
               >
                 <Plus className="w-3.5 h-3.5" />
-                Sitapur Livestock Survey (Hindi)
+                Sitapur Livestock (Hindi)
               </button>
               <button
                 type="button"
                 className="ka-btn-secondary text-xs py-1.5"
-                onClick={() => setPrompt(EXAMPLE_PROMPT_EN)}
+                onClick={() => handlePromptChange(EXAMPLE_PROMPT_URBAN)}
               >
                 <Plus className="w-3.5 h-3.5" />
-                Agriculture & Water Resources (English)
+                Urban Traffic & Health (English)
+              </button>
+              <button
+                type="button"
+                className="ka-btn-secondary text-xs py-1.5"
+                onClick={() => handlePromptChange(EXAMPLE_PROMPT_SHORT_HGL)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Short Exact 5 Questions (Hinglish)
               </button>
             </div>
           </div>
 
+          {/* Optional Gemini Free Tier API Key */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAiOptions((v) => !v)}
+              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <span className="flex items-center gap-2">
+                <KeyRound className="w-3.5 h-3.5 text-brand-600" />
+                Optional: Free Google Gemini API Key (Not Required)
+                {geminiApiKey.trim() && (
+                  <span className="ka-badge bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px]">
+                    Key Saved Locally
+                  </span>
+                )}
+              </span>
+              {showAiOptions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showAiOptions && (
+              <div className="p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                <p>
+                  By default, the built-in offline parser runs 100% free without any API key or internet. If you want deeper natural-language AI generation, you can optionally paste your own free Google AI Studio (Gemini) API key — it is stored only in this browser&apos;s local storage.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    className="ka-input py-1.5 text-xs flex-1"
+                    value={geminiApiKey}
+                    onChange={(e) => persistGeminiKey(e.target.value)}
+                    placeholder="AIza... (optional)"
+                    autoComplete="off"
+                  />
+                  {geminiApiKey && (
+                    <button
+                      type="button"
+                      className="ka-btn-secondary py-1.5 text-xs"
+                      onClick={() => persistGeminiKey('')}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
-            <strong>100% Free & Offline:</strong> Runs locally inside your browser using structured geography research blueprints — no paid AI API key or internet required. Automatically detects study area, sections, field types, repeating groups, conditional/skip logic, and Hindi/English labels.
+            <strong>Strictly Prompt-Faithful (100% Free & Offline):</strong> No fixed templates or unrelated questions are injected. Tip: You can put options inside brackets like <code>Fuel (LPG/Wood/Solar)</code> or type a numbered list — the generator preserves your exact wording, language, and order.
           </div>
         </div>
       ) : (
         <div className="space-y-4">
+          {warning && (
+            <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{warning}</span>
+            </div>
+          )}
+
           {/* Editable Title */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 dark:bg-slate-900/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
             <div>
@@ -178,8 +350,17 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
               <span className="ka-badge bg-brand-50 text-brand-700">
                 Draft Preview (Not Published)
               </span>
+              <span
+                className={`ka-badge ${
+                  draft.modeUsed === 'gemini_ai'
+                    ? 'bg-purple-50 text-purple-800 dark:bg-purple-950/50 dark:text-purple-300'
+                    : 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                }`}
+              >
+                {draft.modeUsed === 'gemini_ai' ? 'Gemini AI' : 'Prompt-Faithful Parser'}
+              </span>
               {draft.studyAreaDetected && (
-                <span className="ka-badge bg-emerald-50 text-emerald-700">
+                <span className="ka-badge bg-sky-50 text-sky-700">
                   Study Area: {draft.studyAreaDetected}
                 </span>
               )}
@@ -195,11 +376,33 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
               return (
                 <div key={sec.id} className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   <div className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800/70 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{sec.title}</div>
-                      {sec.titleHi && <div className="text-xs text-slate-500">{sec.titleHi}</div>}
+                    <div className="min-w-0 flex-1">
+                      <input
+                        type="text"
+                        className="w-full bg-transparent text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:underline"
+                        value={sec.title}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            sections: draft.sections.map((s) =>
+                              s.id === sec.id ? { ...s, title: e.target.value } : s
+                            ),
+                          })
+                        }
+                      />
+                      {sec.titleHi && <div className="text-xs text-slate-500 truncate">{sec.titleHi}</div>}
                     </div>
-                    <span className="text-xs text-slate-500">{secQs.length} items</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-slate-500">{secQs.length} items</span>
+                      <button
+                        type="button"
+                        className="ka-btn-secondary py-1 px-2 text-[11px]"
+                        onClick={() => addQuestionToSection(sec.id)}
+                      >
+                        <Plus className="w-3 h-3" />
+                        Add Question
+                      </button>
+                    </div>
                   </div>
                   <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
                     {secQs.map((q) => (
@@ -224,13 +427,20 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
                             <span className="font-mono bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
                               {q.variableName}
                             </span>
+                            {q.unit && (
+                              <span className="ka-badge bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                Unit: {q.unit}
+                              </span>
+                            )}
                             {q.condition && (
                               <span className="ka-badge bg-amber-50 text-amber-800">
                                 Conditional Logic
                               </span>
                             )}
                             {q.options && q.options.length > 0 && (
-                              <span>{q.options.length} options</span>
+                              <span className="truncate max-w-xs" title={q.options.map((o) => o.label).join(', ')}>
+                                {q.options.length} options: {q.options.map((o) => o.label).join(', ')}
+                              </span>
                             )}
                           </div>
                         </div>
