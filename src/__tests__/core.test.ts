@@ -506,3 +506,41 @@ describe('Master Upgrade: Prompt Generator & Document Converter', () => {
     await expect(convertUploadedFileToQuestionnaire(fakeDoc)).rejects.toThrow(/\.docx/i);
   });
 });
+
+describe('Bug Fixes: Multiple Choice Toggle, Single Choice Deselect & Cloud Pairing Code', () => {
+  it('toggles multiple choice options cleanly with zero duplicates (Cow + Buffalo + Goat -> remove Buffalo -> Cow + Goat)', async () => {
+    const { toggleMultipleChoice, normalizeMultiChoiceArray } = await import('../lib/logic');
+    let selected: string[] = [];
+    selected = toggleMultipleChoice(selected, 'Cow');
+    selected = toggleMultipleChoice(selected, 'Buffalo');
+    selected = toggleMultipleChoice(selected, 'Goat');
+    expect(selected).toEqual(['Cow', 'Buffalo', 'Goat']);
+
+    // Deselect middle option ("Buffalo")
+    selected = toggleMultipleChoice(selected, 'Buffalo');
+    expect(selected).toEqual(['Cow', 'Goat']);
+
+    // Legacy comma-string input & duplicate elimination
+    expect(normalizeMultiChoiceArray('Cow, Buffalo, Cow, Goat')).toEqual(['Cow', 'Buffalo', 'Goat']);
+    expect(toggleMultipleChoice('Cow, Buffalo, Goat', 'Buffalo')).toEqual(['Cow', 'Goat']);
+  });
+
+  it('keeps single choice selected by default and deselects only when allowDeselect is true', async () => {
+    const { selectSingleChoice } = await import('../lib/logic');
+    expect(selectSingleChoice('Yes', 'Yes', false)).toBe('Yes');
+    expect(selectSingleChoice('Yes', 'No', false)).toBe('No');
+    expect(selectSingleChoice('Yes', 'Yes', true)).toBe('');
+  });
+
+  it('round-trips Android/MacBook Supabase Pairing Codes cleanly', async () => {
+    const { encodeCloudPairingCode, decodeCloudPairingCode } = await import('../lib/authCloud');
+    const code = encodeCloudPairingCode('https://example.supabase.co', 'anon-test-key-123');
+    expect(code.startsWith('KA-SYNC-')).toBe(true);
+    expect(decodeCloudPairingCode(code)).toEqual({
+      url: 'https://example.supabase.co',
+      anonKey: 'anon-test-key-123',
+    });
+    expect(decodeCloudPairingCode('invalid')).toBeNull();
+  });
+});
+

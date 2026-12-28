@@ -58,7 +58,7 @@ export const ProjectsView: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<ResearchProject | null>(null);
   const [deleteImpact, setDeleteImpact] = useState<ProjectDeletionImpact | null>(null);
   const [permMode, setPermMode] = useState(false);
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [generatingDemo, setGeneratingDemo] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -256,7 +256,6 @@ export const ProjectsView: React.FC = () => {
   const openDeleteModal = async (p: ResearchProject) => {
     setDeleteTarget(p);
     setPermMode(false);
-    setDeleteConfirmText('');
     setDeleteImpact(null);
     try {
       const imp = await getProjectDeletionImpact(p.id);
@@ -268,29 +267,30 @@ export const ProjectsView: React.FC = () => {
 
   const handleMoveToTrash = async () => {
     if (!deleteTarget) return;
+    setDeleteBusy(true);
     try {
       await moveProjectToTrash(deleteTarget.id, currentUser);
       notify(`Moved "${deleteTarget.title}" to Trash / Recycle Bin. You can restore it anytime.`, 'success');
       setDeleteTarget(null);
     } catch (err) {
       notify(`Could not move project to Trash: ${(err as Error).message}`, 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
   const handlePermanentDelete = async () => {
     if (!deleteTarget) return;
-    if (deleteConfirmText.trim() !== deleteTarget.title.trim()) {
-      notify('Exact project title does not match. Permanent delete cancelled.', 'warning');
-      return;
-    }
+    setDeleteBusy(true);
     try {
       await permanentlyDeleteProject(deleteTarget.id, currentUser);
       notify(`Permanently deleted "${deleteTarget.title}". Other projects remain untouched.`, 'info');
       setDeleteTarget(null);
       setPermMode(false);
-      setDeleteConfirmText('');
     } catch (err) {
       notify(`Permanent delete failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -638,11 +638,11 @@ export const ProjectsView: React.FC = () => {
       <Modal
         open={Boolean(deleteTarget)}
         onClose={() => {
+          if (deleteBusy) return;
           setDeleteTarget(null);
           setPermMode(false);
-          setDeleteConfirmText('');
         }}
-        title="Delete Research Project"
+        title="Delete Research Project?"
         subtitle={deleteTarget ? `Project: ${deleteTarget.title} (${deleteTarget.code})` : ''}
         size="md"
         footer={
@@ -650,10 +650,10 @@ export const ProjectsView: React.FC = () => {
             <button
               type="button"
               className="ka-btn-secondary"
+              disabled={deleteBusy}
               onClick={() => {
                 setDeleteTarget(null);
                 setPermMode(false);
-                setDeleteConfirmText('');
               }}
             >
               Cancel
@@ -662,6 +662,7 @@ export const ProjectsView: React.FC = () => {
               <button
                 type="button"
                 className="ka-btn-secondary"
+                disabled={deleteBusy}
                 onClick={() => void handleExportProject(deleteTarget)}
               >
                 <Download className="w-3.5 h-3.5" />
@@ -669,19 +670,19 @@ export const ProjectsView: React.FC = () => {
               </button>
             )}
             {!permMode ? (
-              <button type="button" className="ka-btn-primary" onClick={handleMoveToTrash}>
+              <button type="button" className="ka-btn-primary" disabled={deleteBusy} onClick={handleMoveToTrash}>
                 <Trash2 className="w-4 h-4" />
-                Move to Trash
+                {deleteBusy ? 'Moving…' : 'Move to Trash'}
               </button>
             ) : (
               <button
                 type="button"
                 className="ka-btn-danger"
-                disabled={!deleteTarget || deleteConfirmText.trim() !== deleteTarget.title.trim()}
+                disabled={deleteBusy}
                 onClick={handlePermanentDelete}
               >
                 <Trash2 className="w-4 h-4" />
-                Permanent Delete
+                {deleteBusy ? 'Deleting…' : 'Permanently Delete'}
               </button>
             )}
           </>
@@ -692,7 +693,7 @@ export const ProjectsView: React.FC = () => {
             <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
-                <strong>{deleteTarget.title}</strong> currently contains linked research data. Deleting this project will <strong>never</strong> affect any other project.
+                Are you sure you want to delete <strong>&ldquo;{deleteTarget.title}&rdquo;</strong>? Deleting this project will <strong>never</strong> affect any other project.
               </div>
             </div>
 
@@ -755,23 +756,6 @@ export const ProjectsView: React.FC = () => {
                 </span>
               </label>
             </div>
-
-            {permMode && (
-              <div>
-                <label className="ka-label">
-                  Re-type exact project title to unlock Permanent Delete:{' '}
-                  <span className="font-mono font-bold text-red-600 normal-case">{deleteTarget.title}</span>
-                </label>
-                <input
-                  type="text"
-                  className="ka-input mt-1"
-                  value={deleteConfirmText}
-                  onChange={(e) => setDeleteConfirmText(e.target.value)}
-                  placeholder="Type exact project name"
-                  autoFocus
-                />
-              </div>
-            )}
           </div>
         )}
       </Modal>

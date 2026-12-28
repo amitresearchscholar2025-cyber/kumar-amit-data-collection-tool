@@ -30,7 +30,15 @@ import type {
   SurveyResponse,
   SurveyLayout,
 } from '../../types';
-import { evaluateCondition, evaluateFormula, formatLabel, validateQuestionValue } from '../../lib/logic';
+import {
+  evaluateCondition,
+  evaluateFormula,
+  formatLabel,
+  normalizeMultiChoiceArray,
+  selectSingleChoice,
+  toggleMultipleChoice,
+  validateQuestionValue,
+} from '../../lib/logic';
 import { computeLivestockSummary, convertLegacyRepeatToLivestockRecords } from '../../lib/livestock';
 import { generateId } from '../../lib/security';
 import { EmptyState, NoProjectBanner, PageHeader } from '../ui/Common';
@@ -197,9 +205,115 @@ export const FieldCollectionView: React.FC = () => {
     [targetVersionId]
   );
 
+  // Draft persistence key so pressing Back while filling NEVER loses entered answers!
+  const draftStorageKey = activeProject ? `ka_active_draft_${activeProject.id}` : '';
+
+  // Restore unfinished draft automatically when returning to Fill Questionnaire
+  useEffect(() => {
+    if (!activeProject || editingResponseId || !draftStorageKey) return;
+    try {
+      const raw = sessionStorage.getItem(draftStorageKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        selectedFormId?: string;
+        surveyId?: string;
+        respondentId?: string;
+        householdId?: string;
+        selectedGeoIds?: Record<string, string>;
+        lat?: string;
+        lng?: string;
+        accuracy?: number;
+        answers?: Record<string, unknown>;
+        repeatingData?: Record<string, Array<Record<string, unknown>>>;
+        livestockRecords?: LivestockRecord[];
+        individualAnimals?: IndividualAnimalRecord[];
+        livestockCountingMethod?: LivestockCountingMethod;
+        livestockEntryMode?: LivestockEntryMode;
+        currentSectionIdx?: number;
+        currentQIdx?: number;
+      };
+      if (saved.selectedFormId) setSelectedFormId(saved.selectedFormId);
+      if (saved.surveyId) setSurveyId(saved.surveyId);
+      if (saved.respondentId) setRespondentId(saved.respondentId);
+      if (saved.householdId) setHouseholdId(saved.householdId);
+      if (saved.selectedGeoIds) setSelectedGeoIds(saved.selectedGeoIds);
+      if (saved.lat !== undefined) setLat(saved.lat);
+      if (saved.lng !== undefined) setLng(saved.lng);
+      if (saved.accuracy !== undefined) setAccuracy(saved.accuracy);
+      if (saved.answers) setAnswers(saved.answers);
+      if (saved.repeatingData) setRepeatingData(saved.repeatingData);
+      if (saved.livestockRecords) setLivestockRecords(saved.livestockRecords);
+      if (saved.individualAnimals) setIndividualAnimals(saved.individualAnimals);
+      if (saved.livestockCountingMethod) setLivestockCountingMethod(saved.livestockCountingMethod);
+      if (saved.livestockEntryMode) setLivestockEntryMode(saved.livestockEntryMode);
+      if (typeof saved.currentSectionIdx === 'number') setCurrentSectionIdx(saved.currentSectionIdx);
+      if (typeof saved.currentQIdx === 'number') setCurrentQIdx(saved.currentQIdx);
+    } catch {
+      // Ignore corrupt draft cache
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProject?.id, editingResponseId]);
+
+  // Keep unfinished draft synced continuously whenever user edits answers
+  useEffect(() => {
+    if (!draftStorageKey || editingResponseId || !isDirty) return;
+    try {
+      sessionStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          selectedFormId,
+          surveyId,
+          respondentId,
+          householdId,
+          selectedGeoIds,
+          lat,
+          lng,
+          accuracy,
+          answers,
+          repeatingData,
+          livestockRecords,
+          individualAnimals,
+          livestockCountingMethod,
+          livestockEntryMode,
+          currentSectionIdx,
+          currentQIdx,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    draftStorageKey,
+    editingResponseId,
+    isDirty,
+    selectedFormId,
+    surveyId,
+    respondentId,
+    householdId,
+    selectedGeoIds,
+    lat,
+    lng,
+    accuracy,
+    answers,
+    repeatingData,
+    livestockRecords,
+    individualAnimals,
+    livestockCountingMethod,
+    livestockEntryMode,
+    currentSectionIdx,
+    currentQIdx,
+  ]);
+
   const resetNewSurvey = () => {
     const seq = existingResponses.length + 1;
     const prefix = activeProject?.code || 'SV';
+    if (draftStorageKey) {
+      try {
+        sessionStorage.removeItem(draftStorageKey);
+      } catch {
+        // Ignore
+      }
+    }
     setEditingResponseId(null);
     setSurveyId(`${prefix}-SV-${String(seq).padStart(4, '0')}`);
     setRespondentId(`RP-${String(seq).padStart(4, '0')}`);
@@ -225,7 +339,8 @@ export const FieldCollectionView: React.FC = () => {
   // Initialize IDs on first project load or when exiting edit mode
   useEffect(() => {
     if (activeProject && !editingResponseId && !surveyId) {
-      resetNewSurvey();
+      const hasDraft = draftStorageKey && sessionStorage.getItem(draftStorageKey);
+      if (!hasDraft) resetNewSurvey();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id, editingResponseId]);
@@ -811,12 +926,26 @@ export const FieldCollectionView: React.FC = () => {
           <div className="space-y-2 pt-0.5">
             <div className="flex flex-wrap gap-2">
               {(q.options || [{ code: 'Yes', label: 'Yes', labelHi: 'हाँ' }, { code: 'No', label: 'No', labelHi: 'नहीं' }]).map((opt) => {
-                const selected = String(val ?? '') === opt.code;
+                const selected = String(val ?? '').trim() === String(opt.code).trim();
                 return (
                   <button
                     key={opt.code}
                     type="button"
-                    onClick={() => setVal(opt.code)}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setIsDirty(true);
+                      setAnswers((prev) => ({
+                        ...prev,
+                        [q.variableName]: selectSingleChoice(prev[q.variableName], opt.code, Boolean(q.allowDeselect)),
+                      }));
+                      if (validationErrors[q.variableName]) {
+                        setValidationErrors((prev) => {
+                          const copy = { ...prev };
+                          delete copy[q.variableName];
+                          return copy;
+                        });
+                      }
+                    }}
                     className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors ${
                       selected
                         ? 'bg-brand-700 text-white border-brand-700 shadow-sm'
@@ -830,7 +959,14 @@ export const FieldCollectionView: React.FC = () => {
               {q.allowOtherSpecify && (
                 <button
                   type="button"
-                  onClick={() => setVal('__other__')}
+                  aria-pressed={String(val ?? '') === '__other__'}
+                  onClick={() => {
+                    setIsDirty(true);
+                    setAnswers((prev) => ({
+                      ...prev,
+                      [q.variableName]: selectSingleChoice(prev[q.variableName], '__other__', Boolean(q.allowDeselect)),
+                    }));
+                  }}
                   className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors ${
                     String(val ?? '') === '__other__'
                       ? 'bg-brand-700 text-white border-brand-700 shadow-sm'
@@ -855,58 +991,81 @@ export const FieldCollectionView: React.FC = () => {
           </div>
         )}
 
-        {q.type === 'multiple_choice' && (
-          <div className="space-y-2 pt-0.5">
-            <div className="flex flex-wrap gap-2">
-              {(q.options || []).map((opt) => {
-                const arr = Array.isArray(val) ? val.map(String) : [];
-                const checked = arr.includes(opt.code);
-                return (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => setVal(checked ? arr.filter((x) => x !== opt.code) : [...arr, opt.code])}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      checked
-                        ? 'bg-brand-700 text-white border-brand-700'
-                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {checked ? '✓ ' : ''}{formatLabel(opt.label, opt.labelHi, settings.language)}
-                  </button>
-                );
-              })}
-              {q.allowOtherSpecify && (() => {
-                const arr = Array.isArray(val) ? val.map(String) : [];
-                const checked = arr.includes('__other__');
-                return (
-                  <button
-                    type="button"
-                    onClick={() => setVal(checked ? arr.filter((x) => x !== '__other__') : [...arr, '__other__'])}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      checked
-                        ? 'bg-brand-700 text-white border-brand-700'
-                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {checked ? '✓ ' : ''}{q.otherOptionLabel || 'Other (Specify)'}
-                  </button>
-                );
-              })()}
+        {q.type === 'multiple_choice' && (() => {
+          const selectedArr = normalizeMultiChoiceArray(val);
+          return (
+            <div className="space-y-2 pt-0.5">
+              <div className="flex flex-wrap gap-2">
+                {(q.options || []).map((opt) => {
+                  const optCode = String(opt.code).trim();
+                  const checked = selectedArr.includes(optCode);
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => {
+                        setIsDirty(true);
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [q.variableName]: toggleMultipleChoice(prev[q.variableName], optCode),
+                        }));
+                        if (validationErrors[q.variableName]) {
+                          setValidationErrors((prev) => {
+                            const copy = { ...prev };
+                            delete copy[q.variableName];
+                            return copy;
+                          });
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                        checked
+                          ? 'bg-brand-700 text-white border-brand-700'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-500'
+                      }`}
+                    >
+                      {checked ? '✓ ' : ''}{formatLabel(opt.label, opt.labelHi, settings.language)}
+                    </button>
+                  );
+                })}
+                {q.allowOtherSpecify && (() => {
+                  const checked = selectedArr.includes('__other__');
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => {
+                        setIsDirty(true);
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [q.variableName]: toggleMultipleChoice(prev[q.variableName], '__other__'),
+                        }));
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                        checked
+                          ? 'bg-brand-700 text-white border-brand-700'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-brand-500'
+                      }`}
+                    >
+                      {checked ? '✓ ' : ''}{q.otherOptionLabel || 'Other (Specify)'}
+                    </button>
+                  );
+                })()}
+              </div>
+              {q.allowOtherSpecify && selectedArr.includes('__other__') && (
+                <input
+                  className="ka-input text-xs"
+                  placeholder="Please specify other option…"
+                  value={String(answers[`${q.variableName}__other`] ?? '')}
+                  onChange={(e) => {
+                    setIsDirty(true);
+                    setAnswers((prev) => ({ ...prev, [`${q.variableName}__other`]: e.target.value }));
+                  }}
+                />
+              )}
             </div>
-            {q.allowOtherSpecify && Array.isArray(val) && val.includes('__other__') && (
-              <input
-                className="ka-input text-xs"
-                placeholder="Please specify other option…"
-                value={String(answers[`${q.variableName}__other`] ?? '')}
-                onChange={(e) => {
-                  setIsDirty(true);
-                  setAnswers((prev) => ({ ...prev, [`${q.variableName}__other`]: e.target.value }));
-                }}
-              />
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {q.type === 'dropdown' && (
           <select className="ka-select" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)}>

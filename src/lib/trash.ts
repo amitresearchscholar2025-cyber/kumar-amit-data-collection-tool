@@ -217,9 +217,16 @@ export async function restoreQuestionnaireFromTrash(questionnaireId: string, use
   await syncRecoveryMirrorFromDB();
 }
 
-export async function permanentlyDeleteQuestionnaire(questionnaireId: string, user?: UserAccount | null): Promise<void> {
+export async function permanentlyDeleteQuestionnaire(
+  questionnaireId: string,
+  user?: UserAccount | null,
+  deleteResponses = false
+): Promise<{ deletedResponses: number; preservedResponses: number }> {
   const q = await db.questionnaires.get(questionnaireId);
-  if (!q) return;
+  if (!q) return { deletedResponses: 0, preservedResponses: 0 };
+
+  let deletedResponses = 0;
+  let preservedResponses = 0;
 
   await db.transaction(
     'rw',
@@ -227,15 +234,22 @@ export async function permanentlyDeleteQuestionnaire(questionnaireId: string, us
     async () => {
       const resps = await db.responses.where('questionnaireId').equals(questionnaireId).toArray();
       const respIds = resps.map((r) => r.id);
-      if (respIds.length > 0) {
+      if (deleteResponses && respIds.length > 0) {
         for (const rid of respIds) {
           await db.livestockRecords.where('responseId').equals(rid).delete();
           await db.individualAnimals.where('responseId').equals(rid).delete();
           await db.attachments.where('responseId').equals(rid).delete();
         }
         await db.responses.bulkDelete(respIds);
+        deletedResponses = respIds.length;
+      } else {
+        // Preserve collected survey responses safely! Keep version schema if responses are bound to it.
+        preservedResponses = respIds.length;
       }
-      await db.questionnaireVersions.where('questionnaireId').equals(questionnaireId).delete();
+
+      if (deleteResponses || preservedResponses === 0) {
+        await db.questionnaireVersions.where('questionnaireId').equals(questionnaireId).delete();
+      }
       await db.sourceDocuments.where('questionnaireId').equals(questionnaireId).delete();
       await db.questionnaires.delete(questionnaireId);
     }
@@ -246,7 +260,8 @@ export async function permanentlyDeleteQuestionnaire(questionnaireId: string, us
     userId: user?.id || 'local',
     userName: user?.name || 'Researcher',
     action: 'PERMANENT_DELETE_QUESTIONNAIRE',
-    note: `Permanently deleted questionnaire "${q.title}" and its scoped responses.`,
+    note: `Permanently deleted questionnaire "${q.title}" (${deletedResponses} response(s) deleted, ${preservedResponses} preserved safely).`,
   });
   await syncRecoveryMirrorFromDB();
+  return { deletedResponses, preservedResponses };
 }

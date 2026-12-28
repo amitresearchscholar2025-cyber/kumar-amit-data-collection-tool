@@ -18,6 +18,8 @@ import {
 import { useApp } from '../../context/AppContext';
 import { db } from '../../db/database';
 import {
+  decodeCloudPairingCode,
+  encodeCloudPairingCode,
   getCloudClient,
   loginWithEmail,
   loginWithGoogleOAuth,
@@ -54,6 +56,7 @@ export const AccountView: React.FC = () => {
   const [cloudReady, setCloudReady] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | undefined>();
   const [syncing, setSyncing] = useState(false);
+  const [pairingInput, setPairingInput] = useState('');
 
   const sessions = useLiveQuery(async () => db.sessions.orderBy('createdAt').reverse().limit(15).toArray(), [], []) || [];
 
@@ -204,6 +207,30 @@ export const AccountView: React.FC = () => {
           )
         }
       />
+
+      {/* Cross-Device Login Diagnostic Banner */}
+      {!cloudReady ? (
+        <div role="alert" className="ka-card p-4 bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="space-y-1">
+            <div className="font-bold flex items-center gap-1.5">
+              <CloudOff className="w-4 h-4 shrink-0" />
+              Why can&apos;t my Android Email Account log in on MacBook yet?
+            </div>
+            <p className="leading-relaxed">
+              This device is currently in <strong>Local-Only Device Mode</strong> (no cloud server connected). Accounts registered offline stay ONLY inside that device&apos;s IndexedDB and cannot sync between Android and MacBook. Connect the same free <strong>Supabase</strong> project (500 MB DB, 50k users, no credit card) on both devices using the <strong>Pairing Code</strong> in <strong>Cloud Sync &amp; Sessions</strong> to log in anywhere!
+            </p>
+          </div>
+          <button type="button" className="ka-btn-primary text-xs shrink-0" onClick={() => setTab('cloud')}>
+            Connect Cloud Now
+          </button>
+        </div>
+      ) : (
+        <div className="ka-card p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
+          <span>
+            <strong>Cross-Device Cloud Sync Active:</strong> Accounts registered on Android or MacBook share the same Supabase database &amp; User ID. Logging in auto-syncs your Projects, Questionnaires &amp; Responses.
+          </span>
+        </div>
+      )}
 
       {/* Current Active Researcher Banner */}
       <div className="ka-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -558,6 +585,53 @@ export const AccountView: React.FC = () => {
               />
               Auto-sync pending offline responses when internet reconnects
             </label>
+
+            <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Quick Device Pairing (MacBook ↔ Android)
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <input
+                  type="text"
+                  className="ka-input font-mono text-xs flex-1"
+                  value={pairingInput}
+                  onChange={(e) => setPairingInput(e.target.value)}
+                  placeholder="Paste Pairing Code (KA-SYNC-...) from other device"
+                />
+                <button
+                  type="button"
+                  className="ka-btn-secondary text-xs shrink-0"
+                  onClick={() => {
+                    const parsed = decodeCloudPairingCode(pairingInput);
+                    if (!parsed) {
+                      notify('Invalid Pairing Code. Expected format starting with KA-SYNC-.', 'error');
+                      return;
+                    }
+                    setCloudUrl(parsed.url);
+                    setCloudAnonKey(parsed.anonKey);
+                    setCloudEnabled(true);
+                    setPairingInput('');
+                    notify('Pairing Code loaded! Click "Save & Connect Cloud" to complete pairing.', 'success');
+                  }}
+                >
+                  Apply Pairing Code
+                </button>
+                {cloudUrl.trim() && cloudAnonKey.trim() && (
+                  <button
+                    type="button"
+                    className="ka-btn-secondary text-xs shrink-0"
+                    onClick={() => {
+                      const code = encodeCloudPairingCode(cloudUrl, cloudAnonKey);
+                      navigator.clipboard?.writeText(code);
+                      notify('Copied Device Pairing Code! Paste it on your other device (Android/MacBook).', 'success');
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Pairing Code
+                  </button>
+                )}
+              </div>
+            </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               <button type="submit" className="ka-btn-primary">

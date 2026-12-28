@@ -318,3 +318,51 @@ export function formatLabel(
   if (mode === 'both' && hi) return `${en} / ${hi}`;
   return en;
 }
+
+/**
+ * Normalizes any stored multiple-choice value (array, legacy comma-string, or scalar)
+ * into a deduplicated string array.
+ */
+export function normalizeMultiChoiceArray(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return Array.from(new Set(val.map((v) => String(v).trim()).filter(Boolean)));
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return Array.from(new Set(val.split(',').map((s) => s.trim()).filter(Boolean)));
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return [String(val)];
+  }
+  return [];
+}
+
+/**
+ * Pure toggle logic for Multiple Choice questions:
+ * - First click selects option code (no duplicates).
+ * - Second click on the same option deselects ONLY that option.
+ * - All other selected options remain untouched.
+ */
+export function toggleMultipleChoice(current: unknown, optionCode: string | number): string[] {
+  const code = String(optionCode).trim();
+  const list = normalizeMultiChoiceArray(current);
+  if (list.includes(code)) {
+    return list.filter((x) => x !== code);
+  }
+  return [...list, code];
+}
+
+/**
+ * Pure selection logic for Single Choice / Yes-No questions:
+ * - Selecting another option replaces the previous choice.
+ * - Clicking the already-selected option deselects ONLY when allowDeselect is true (default false).
+ */
+export function selectSingleChoice(
+  current: unknown,
+  optionCode: string | number,
+  allowDeselect = false
+): string {
+  const code = String(optionCode).trim();
+  const prev = String(current ?? '').trim();
+  if (prev === code && allowDeselect) return '';
+  return code;
+}

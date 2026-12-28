@@ -1,7 +1,39 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { Capacitor } from '@capacitor/core';
 import { db, syncRecoveryMirrorFromDB, upsertAppSettings } from '../db/database';
 import type { ResearchProject, Questionnaire, QuestionnaireVersion, SurveyResponse, SyncConfig, UserAccount, UserSession } from '../types';
 import { generateId, hashSecret, ROLE_DEFAULT_PERMISSIONS, verifySecret } from './security';
+
+const PUBLIC_PWA_URL = 'https://amitresearchscholar2025-cyber.github.io/kumar-amit-data-collection-tool/';
+
+export function getAuthRedirectUrl(): string {
+  if (typeof window === 'undefined') return PUBLIC_PWA_URL;
+  // On Capacitor Android (https://localhost), email/OAuth links cannot reopen native localhost — use public HTTPS URL.
+  if (Capacitor.isNativePlatform() || window.location.hostname === 'localhost') {
+    return PUBLIC_PWA_URL;
+  }
+  return window.location.origin + window.location.pathname;
+}
+
+export function encodeCloudPairingCode(url: string, anonKey: string): string {
+  const payload = JSON.stringify({ u: url.trim(), k: anonKey.trim() });
+  return `KA-SYNC-${btoa(unescape(encodeURIComponent(payload)))}`;
+}
+
+export function decodeCloudPairingCode(code: string): { url: string; anonKey: string } | null {
+  try {
+    const clean = code.trim();
+    if (!clean.startsWith('KA-SYNC-')) return null;
+    const raw = decodeURIComponent(escape(atob(clean.slice('KA-SYNC-'.length))));
+    const parsed = JSON.parse(raw) as { u?: string; k?: string };
+    if (parsed.u && parsed.k && parsed.u.startsWith('http')) {
+      return { url: parsed.u, anonKey: parsed.k };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 let cachedClient: SupabaseClient | null = null;
 let cachedKey = '';
@@ -101,7 +133,7 @@ export async function registerWithEmail(name: string, email: string, password: s
       password,
       options: {
         data: { full_name: name.trim(), institution: institution.trim() },
-        emailRedirectTo: window.location.href,
+        emailRedirectTo: getAuthRedirectUrl(),
       },
     });
     if (error) return { ok: false, message: error.message };
@@ -205,17 +237,26 @@ export async function loginWithEmail(email: string, password: string): Promise<A
     await db.users.put(localUser);
     await upsertAppSettings({ currentUserId: uid });
     await recordLocalSession(localUser, 'supabase');
+    const syncRes = await syncAllWithSupabase(localUser);
     return {
       ok: true,
       user: localUser,
       cloudUser: data.user,
-      message: 'Signed in to Cloud Account! Your projects and survey data can now sync across devices.',
+      message: syncRes.ok
+        ? `Signed in! Auto-synced: ${syncRes.pushed} pushed, ${syncRes.pulled} pulled, ${syncRes.conflicts} conflict(s).`
+        : `Signed in to Cloud Account! ${syncRes.message}`,
     };
   }
 
   // Local offline login
   const localUser = await db.users.where('email').equalsIgnoreCase(cleanEmail).first();
-  if (!localUser) return { ok: false, message: 'No account found with this email on this device.' };
+  if (!localUser) {
+    return {
+      ok: false,
+      message:
+        'No account found with this email on THIS device. Because Cloud Sync (Supabase) is not connected here, accounts created on Android/MacBook stay only on that device. Connect the same free Supabase project in "Cloud Sync & Sessions" on BOTH devices to log in anywhere!',
+    };
+  }
   if (!localUser.passwordHash || !localUser.passwordSalt) {
     return { ok: false, message: 'This local workspace account has no password set yet. Use "Reset Password" or create an email account.' };
   }
@@ -236,7 +277,7 @@ export async function loginWithGoogleOAuth(): Promise<AuthResult> {
   }
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
-    options: { redirectTo: window.location.href },
+    options: { redirectTo: getAuthRedirectUrl() },
   });
   if (error) return { ok: false, message: error.message };
   return { ok: true, message: 'Redirecting to Google Sign-In…' };
@@ -252,7 +293,7 @@ export async function sendPasswordResetEmail(email: string): Promise<AuthResult>
     };
   }
   const { error } = await client.auth.resetPasswordForEmail(cleanEmail, {
-    redirectTo: window.location.href,
+    redirectTo: getAuthRedirectUrl(),
   });
   if (error) return { ok: false, message: error.message };
   return { ok: true, message: `Password reset email sent to ${cleanEmail}.` };

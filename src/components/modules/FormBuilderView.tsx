@@ -53,7 +53,7 @@ import { DocumentImportModal } from '../forms/DocumentImportModal';
 import { EmptyState, Modal, NoProjectBanner, PageHeader, StatusBadge } from '../ui/Common';
 
 export const FormBuilderView: React.FC = () => {
-  const { activeProject, currentUser, notify, setNav, pendingFormAction, setPendingFormAction, trashedQuestionnaires } = useApp();
+  const { activeProject, currentUser, notify, setNav, registerSubViewBack, pendingFormAction, setPendingFormAction, trashedQuestionnaires } = useApp();
   const [subTab, setSubTab] = useState<'forms' | 'builder' | 'templates'>('forms');
   const [editingQId, setEditingQId] = useState<string | null>(null);
   const [draftSections, setDraftSections] = useState<FormSection[]>([]);
@@ -74,7 +74,8 @@ export const FormBuilderView: React.FC = () => {
   const [deleteFormTarget, setDeleteFormTarget] = useState<Questionnaire | null>(null);
   const [deleteFormImpact, setDeleteFormImpact] = useState<QuestionnaireDeletionImpact | null>(null);
   const [deleteFormPerm, setDeleteFormPerm] = useState(false);
-  const [deleteFormConfirmText, setDeleteFormConfirmText] = useState('');
+  const [deleteFormResponsesToo, setDeleteFormResponsesToo] = useState(false);
+  const [deleteFormBusy, setDeleteFormBusy] = useState(false);
   const [newRule, setNewRule] = useState<Omit<CustomValidationRule, 'id'>>({
     name: '',
     expression: '',
@@ -118,6 +119,14 @@ export const FormBuilderView: React.FC = () => {
     () => projectResponses.filter((r) => r.questionnaireId === editingQId).length,
     [projectResponses, editingQId]
   );
+
+  useEffect(() => {
+    if (subTab === 'forms') return;
+    return registerSubViewBack('formbuilder-subtab', () => {
+      setSubTab('forms');
+      return true;
+    });
+  }, [subTab, registerSubViewBack]);
 
   useEffect(() => {
     if (!activeProject || !pendingFormAction) return;
@@ -490,7 +499,7 @@ export const FormBuilderView: React.FC = () => {
   const openDeleteFormModal = async (q: Questionnaire) => {
     setDeleteFormTarget(q);
     setDeleteFormPerm(false);
-    setDeleteFormConfirmText('');
+    setDeleteFormResponsesToo(false);
     setDeleteFormImpact(null);
     const imp = await getQuestionnaireDeletionImpact(q.id);
     setDeleteFormImpact(imp);
@@ -498,30 +507,46 @@ export const FormBuilderView: React.FC = () => {
 
   const handleMoveFormToTrash = async () => {
     if (!deleteFormTarget) return;
-    await moveQuestionnaireToTrash(deleteFormTarget.id, currentUser);
-    if (editingQId === deleteFormTarget.id) {
-      setEditingQId(null);
-      setSubTab('forms');
+    setDeleteFormBusy(true);
+    try {
+      await moveQuestionnaireToTrash(deleteFormTarget.id, currentUser);
+      if (editingQId === deleteFormTarget.id) {
+        setEditingQId(null);
+        setSubTab('forms');
+      }
+      notify(`Moved "${deleteFormTarget.title}" to Trash. Sibling forms untouched.`, 'success');
+      setDeleteFormTarget(null);
+    } catch (err) {
+      notify(`Could not move questionnaire to Trash: ${(err as Error).message}`, 'error');
+    } finally {
+      setDeleteFormBusy(false);
     }
-    notify(`Moved "${deleteFormTarget.title}" to Trash. Sibling forms untouched.`, 'success');
-    setDeleteFormTarget(null);
   };
 
   const handlePermanentDeleteForm = async () => {
     if (!deleteFormTarget) return;
-    if (deleteFormConfirmText.trim() !== deleteFormTarget.title.trim()) {
-      notify('Exact questionnaire title does not match.', 'warning');
-      return;
+    setDeleteFormBusy(true);
+    try {
+      const res = await permanentlyDeleteQuestionnaire(deleteFormTarget.id, currentUser, deleteFormResponsesToo);
+      if (editingQId === deleteFormTarget.id) {
+        setEditingQId(null);
+        setSubTab('forms');
+      }
+      const respNote =
+        res.preservedResponses > 0
+          ? ` ${res.preservedResponses} response(s) preserved safely.`
+          : res.deletedResponses > 0
+            ? ` ${res.deletedResponses} response(s) deleted.`
+            : '';
+      notify(`Permanently deleted "${deleteFormTarget.title}". Sibling forms untouched.${respNote}`, 'info');
+      setDeleteFormTarget(null);
+      setDeleteFormPerm(false);
+      setDeleteFormResponsesToo(false);
+    } catch (err) {
+      notify(`Permanent delete failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setDeleteFormBusy(false);
     }
-    await permanentlyDeleteQuestionnaire(deleteFormTarget.id, currentUser);
-    if (editingQId === deleteFormTarget.id) {
-      setEditingQId(null);
-      setSubTab('forms');
-    }
-    notify(`Permanently deleted "${deleteFormTarget.title}". Sibling forms untouched.`, 'info');
-    setDeleteFormTarget(null);
-    setDeleteFormPerm(false);
-    setDeleteFormConfirmText('');
   };
 
   const toggleFormStatus = async (q: Questionnaire) => {
@@ -1254,6 +1279,12 @@ export const FormBuilderView: React.FC = () => {
                         Allow Multiple
                       </label>
                     )}
+                    {(selectedQ.type === 'single_choice' || selectedQ.type === 'yes_no') && (
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={Boolean(selectedQ.allowDeselect)} onChange={(e) => updateQuestion(selectedQ.id, { allowDeselect: e.target.checked })} />
+                        Allow Deselect
+                      </label>
+                    )}
                   </div>
 
                   {selectedQ.reviewRequired && (
@@ -1777,36 +1808,37 @@ export const FormBuilderView: React.FC = () => {
         )}
       </Modal>
 
-      {/* Safe Delete Questionnaire Modal (Trash or Exact-Name Permanent Delete) */}
+      {/* Safe Delete Questionnaire Modal (One-Click Confirmation, No Title Re-Type) */}
       <Modal
         open={Boolean(deleteFormTarget)}
         onClose={() => {
+          if (deleteFormBusy) return;
           setDeleteFormTarget(null);
           setDeleteFormPerm(false);
-          setDeleteFormConfirmText('');
+          setDeleteFormResponsesToo(false);
         }}
-        title="Delete Questionnaire Form"
+        title="Delete Questionnaire?"
         subtitle={deleteFormTarget ? deleteFormTarget.title : ''}
         size="md"
         footer={
           <>
-            <button type="button" className="ka-btn-secondary" onClick={() => setDeleteFormTarget(null)}>
+            <button type="button" className="ka-btn-secondary" disabled={deleteFormBusy} onClick={() => setDeleteFormTarget(null)}>
               Cancel
             </button>
             {!deleteFormPerm ? (
-              <button type="button" className="ka-btn-primary" onClick={handleMoveFormToTrash}>
+              <button type="button" className="ka-btn-primary" disabled={deleteFormBusy} onClick={handleMoveFormToTrash}>
                 <Trash2 className="w-4 h-4" />
-                Move to Trash
+                {deleteFormBusy ? 'Moving…' : 'Move to Trash'}
               </button>
             ) : (
               <button
                 type="button"
                 className="ka-btn-danger"
-                disabled={!deleteFormTarget || deleteFormConfirmText.trim() !== deleteFormTarget.title.trim()}
+                disabled={deleteFormBusy}
                 onClick={handlePermanentDeleteForm}
               >
                 <Trash2 className="w-4 h-4" />
-                Permanent Delete
+                {deleteFormBusy ? 'Deleting…' : 'Permanently Delete'}
               </button>
             )}
           </>
@@ -1814,10 +1846,14 @@ export const FormBuilderView: React.FC = () => {
       >
         {deleteFormTarget && (
           <div className="space-y-4">
+            <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+              Are you sure you want to delete <strong>&ldquo;{deleteFormTarget.title}&rdquo;</strong>?
+              {deleteFormPerm && ' This action cannot be undone.'}
+            </p>
             <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Deleting <strong>{deleteFormTarget.title}</strong> will NOT affect any other questionnaires inside this project.
+                Other questionnaires inside this project will NOT be affected.
                 {deleteFormImpact && (
                   <> Linked data: <strong>{deleteFormImpact.responses}</strong> responses, <strong>{deleteFormImpact.versions}</strong> versions, <strong>{deleteFormImpact.attachments}</strong> attachments, <strong>{deleteFormImpact.sourceDocuments}</strong> source document(s).</>
                 )}
@@ -1830,21 +1866,21 @@ export const FormBuilderView: React.FC = () => {
               </label>
               <label className="flex items-start gap-2 cursor-pointer">
                 <input type="radio" checked={deleteFormPerm} onChange={() => setDeleteFormPerm(true)} className="mt-0.5" />
-                <span><strong className="text-red-600">Permanent Delete</strong> — Immediately erases this form and its linked responses.</span>
+                <span><strong className="text-red-600">Permanent Delete</strong> — Immediately removes this questionnaire. Cannot be undone.</span>
               </label>
             </div>
-            {deleteFormPerm && (
-              <div>
-                <label className="ka-label">
-                  Re-type exact title: <span className="font-mono font-bold text-red-600 normal-case">{deleteFormTarget.title}</span>
-                </label>
+            {deleteFormPerm && (deleteFormImpact?.responses || 0) > 0 && (
+              <label className="flex items-start gap-2 text-xs p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 cursor-pointer">
                 <input
-                  type="text"
-                  className="ka-input mt-1"
-                  value={deleteFormConfirmText}
-                  onChange={(e) => setDeleteFormConfirmText(e.target.value)}
+                  type="checkbox"
+                  checked={deleteFormResponsesToo}
+                  onChange={(e) => setDeleteFormResponsesToo(e.target.checked)}
+                  className="mt-0.5"
                 />
-              </div>
+                <span>
+                  Also delete <strong>{deleteFormImpact?.responses}</strong> collected survey response(s) linked to this form. (Leave unchecked to keep collected responses safely!)
+                </span>
+              </label>
             )}
           </div>
         )}

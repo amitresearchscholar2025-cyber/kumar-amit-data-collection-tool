@@ -227,6 +227,7 @@ export interface QuestionDef {
   allowOtherSpecify?: boolean;
   otherOptionLabel?: string;
   allowMultiple?: boolean;
+  allowDeselect?: boolean;
   parentDropdownVariable?: string; // For dependent dropdowns
   placeholder?: string;
   min?: number;

@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   db,
   DEFAULT_APP_SETTINGS,
@@ -39,6 +41,14 @@ interface AppContextValue {
   recoveredFromMirror: boolean;
   nav: NavSection;
   setNav: (s: NavSection) => void;
+  navHistory: NavSection[];
+  canGoBack: boolean;
+  goBack: () => void;
+  registerModalClose: (id: string, onClose: () => void) => () => void;
+  registerSubViewBack: (id: string, onBack: () => boolean) => () => void;
+  exitConfirmOpen: boolean;
+  setExitConfirmOpen: (v: boolean) => void;
+  confirmExitApp: () => void;
   pendingFormAction: PendingFormAction;
   setPendingFormAction: (a: PendingFormAction) => void;
   editingResponseId: string | null;
@@ -78,12 +88,175 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dbError, setDbError] = useState<string | null>(null);
   const [storagePersisted, setStoragePersisted] = useState(false);
   const [recoveredFromMirror, setRecoveredFromMirror] = useState(false);
-  const [nav, setNav] = useState<NavSection>('dashboard');
+  const [nav, setNavState] = useState<NavSection>('dashboard');
+  const [navHistory, setNavHistory] = useState<NavSection[]>([]);
+  const navRef = useRef<NavSection>('dashboard');
+  const navHistoryRef = useRef<NavSection[]>([]);
+  const modalStackRef = useRef<Array<{ id: string; close: () => void }>>([]);
+  const subViewStackRef = useRef<Array<{ id: string; back: () => boolean }>>([]);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const exitConfirmOpenRef = useRef(false);
+  const mobileMenuOpenRef = useRef(false);
+
   const [pendingFormAction, setPendingFormAction] = useState<PendingFormAction>(null);
   const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpenState] = useState(false);
+
+  const setMobileMenuOpen = useCallback((v: boolean) => {
+    mobileMenuOpenRef.current = v;
+    setMobileMenuOpenState(v);
+  }, []);
+
+  useEffect(() => {
+    navRef.current = nav;
+  }, [nav]);
+  useEffect(() => {
+    navHistoryRef.current = navHistory;
+  }, [navHistory]);
+  useEffect(() => {
+    exitConfirmOpenRef.current = exitConfirmOpen;
+  }, [exitConfirmOpen]);
+
+  const navigateTo = useCallback((next: NavSection) => {
+    const cur = navRef.current;
+    if (next === cur) {
+      mobileMenuOpenRef.current = false;
+      setMobileMenuOpenState(false);
+      return;
+    }
+    setNavHistory((prev) => {
+      const updated = [...prev.slice(-30), cur];
+      navHistoryRef.current = updated;
+      return updated;
+    });
+    navRef.current = next;
+    setNavState(next);
+    mobileMenuOpenRef.current = false;
+    setMobileMenuOpenState(false);
+    setExitConfirmOpen(false);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      try {
+        window.history.pushState({ kaApp: true, nav: next }, '', window.location.href);
+      } catch {
+        // Ignore security errors in restricted contexts
+      }
+    }
+  }, []);
+
+  const registerModalClose = useCallback((id: string, close: () => void) => {
+    modalStackRef.current = [...modalStackRef.current.filter((m) => m.id !== id), { id, close }];
+    return () => {
+      modalStackRef.current = modalStackRef.current.filter((m) => m.id !== id);
+    };
+  }, []);
+
+  const registerSubViewBack = useCallback((id: string, back: () => boolean) => {
+    subViewStackRef.current = [...subViewStackRef.current.filter((s) => s.id !== id), { id, back }];
+    return () => {
+      subViewStackRef.current = subViewStackRef.current.filter((s) => s.id !== id);
+    };
+  }, []);
+
+  const goBack = useCallback(() => {
+    // 1. Close exit confirm if already open and user presses back again
+    if (exitConfirmOpenRef.current) {
+      exitConfirmOpenRef.current = false;
+      setExitConfirmOpen(false);
+      return;
+    }
+    // 2. Close topmost open Modal/Popup first
+    if (modalStackRef.current.length > 0) {
+      const top = modalStackRef.current[modalStackRef.current.length - 1];
+      modalStackRef.current = modalStackRef.current.slice(0, -1);
+      top.close();
+      return;
+    }
+    // 3. Close mobile drawer if open
+    if (mobileMenuOpenRef.current) {
+      mobileMenuOpenRef.current = false;
+      setMobileMenuOpenState(false);
+      return;
+    }
+    // 4. Ask active module's topmost sub-view handler (e.g. Form Builder -> Forms List)
+    while (subViewStackRef.current.length > 0) {
+      const topSub = subViewStackRef.current[subViewStackRef.current.length - 1];
+      const handled = topSub.back();
+      if (handled) return;
+      subViewStackRef.current = subViewStackRef.current.slice(0, -1);
+    }
+    // 5. Pop ONE screen from navigation history
+    if (navHistoryRef.current.length > 0) {
+      const prevHist = [...navHistoryRef.current];
+      const prevScreen = prevHist.pop()!;
+      navHistoryRef.current = prevHist;
+      setNavHistory(prevHist);
+      navRef.current = prevScreen;
+      setNavState(prevScreen);
+      return;
+    }
+    // 6. If not on dashboard yet, go back one step to dashboard
+    if (navRef.current !== 'dashboard') {
+      navRef.current = 'dashboard';
+      setNavState('dashboard');
+      return;
+    }
+    // 7. At root Dashboard: never exit abruptly — show Exit Confirmation!
+    exitConfirmOpenRef.current = true;
+    setExitConfirmOpen(true);
+  }, []);
+
+  const confirmExitApp = useCallback(() => {
+    setExitConfirmOpen(false);
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.exitApp();
+    } else if (typeof window !== 'undefined') {
+      window.history.back();
+    }
+  }, []);
+
+  // Wire Browser Back button (popstate) AND Android hardware Back button (@capacitor/app)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    // Ensure a sentinel history entry exists so pressing Back fires popstate inside the app
+    try {
+      if (!window.history.state?.kaSentinel) {
+        window.history.pushState({ kaSentinel: true, nav: 'dashboard' }, '', window.location.href);
+      }
+    } catch {
+      // Ignore in restricted frames
+    }
+
+    const onPopState = () => {
+      // Keep app alive by re-arming sentinel entry when still inside the app
+      try {
+        window.history.pushState({ kaSentinel: true, nav: navRef.current }, '', window.location.href);
+      } catch {
+        // Ignore
+      }
+      goBack();
+    };
+    window.addEventListener('popstate', onPopState);
+
+    let removeCapListener: (() => void) | undefined;
+    if (Capacitor.isNativePlatform()) {
+      CapacitorApp.addListener('backButton', () => {
+        goBack();
+      })
+        .then((handle) => {
+          removeCapListener = () => {
+            void handle.remove();
+          };
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      removeCapListener?.();
+    };
+  }, [goBack]);
 
   // PWA state
   const deferredPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
@@ -264,9 +437,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Ensure team nav hidden if switched to single user mode
   useEffect(() => {
     if (settings.appMode === 'single' && nav === 'team') {
-      setNav('dashboard');
+      navigateTo('dashboard');
     }
-  }, [settings.appMode, nav]);
+  }, [settings.appMode, nav, navigateTo]);
 
   const activeProject =
     projects.find((p) => p.id === settings.activeProjectId) ||
@@ -343,10 +516,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         storagePersisted,
         recoveredFromMirror,
         nav,
-        setNav: (s) => {
-          setNav(s);
-          setMobileMenuOpen(false);
-        },
+        setNav: navigateTo,
+        navHistory,
+        canGoBack: nav !== 'dashboard' || navHistory.length > 0,
+        goBack,
+        registerModalClose,
+        registerSubViewBack,
+        exitConfirmOpen,
+        setExitConfirmOpen,
+        confirmExitApp,
         pendingFormAction,
         setPendingFormAction,
         editingResponseId,

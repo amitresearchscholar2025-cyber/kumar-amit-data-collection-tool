@@ -88,6 +88,16 @@ export const Modal: React.FC<{
   children: React.ReactNode;
   footer?: React.ReactNode;
 }> = ({ open, onClose, title, subtitle, size = 'md', children, footer }) => {
+  const { registerModalClose } = useApp();
+  const modalId = React.useId();
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
+  React.useEffect(() => {
+    if (!open) return;
+    return registerModalClose(modalId, () => onCloseRef.current());
+  }, [open, modalId, registerModalClose]);
+
   if (!open) return null;
   const widthMap = {
     sm: 'max-w-md',

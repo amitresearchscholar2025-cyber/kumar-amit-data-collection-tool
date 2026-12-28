@@ -30,10 +30,10 @@ export const TrashView: React.FC = () => {
   const [formImpacts, setFormImpacts] = useState<Record<string, QuestionnaireDeletionImpact>>({});
   const [projectNames, setProjectNames] = useState<Record<string, string>>({});
 
-  // Permanent delete modal state
+  // Permanent delete modal state (NO title re-typing required!)
   const [permProject, setPermProject] = useState<ResearchProject | null>(null);
   const [permForm, setPermForm] = useState<Questionnaire | null>(null);
-  const [confirmText, setConfirmText] = useState('');
+  const [deleteResponsesToo, setDeleteResponsesToo] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -91,23 +91,20 @@ export const TrashView: React.FC = () => {
     setBusy(true);
     try {
       if (permProject) {
-        if (confirmText.trim() !== permProject.title.trim()) {
-          notify('Exact project title does not match. Permanent delete cancelled.', 'warning');
-          return;
-        }
         await permanentlyDeleteProject(permProject.id, currentUser);
         notify(`Permanently deleted "${permProject.title}". Other projects were untouched.`, 'success');
         setPermProject(null);
-        setConfirmText('');
       } else if (permForm) {
-        if (confirmText.trim() !== permForm.title.trim()) {
-          notify('Exact questionnaire title does not match. Permanent delete cancelled.', 'warning');
-          return;
-        }
-        await permanentlyDeleteQuestionnaire(permForm.id, currentUser);
-        notify(`Permanently deleted "${permForm.title}". Sibling forms were untouched.`, 'success');
+        const res = await permanentlyDeleteQuestionnaire(permForm.id, currentUser, deleteResponsesToo);
+        const respNote =
+          res.preservedResponses > 0
+            ? ` ${res.preservedResponses} survey response(s) preserved safely.`
+            : res.deletedResponses > 0
+              ? ` ${res.deletedResponses} response(s) deleted.`
+              : '';
+        notify(`Permanently deleted "${permForm.title}".${respNote}`, 'success');
         setPermForm(null);
-        setConfirmText('');
+        setDeleteResponsesToo(false);
       }
     } catch (err) {
       notify(`Permanent delete failed: ${(err as Error).message}`, 'error');
@@ -237,7 +234,7 @@ export const TrashView: React.FC = () => {
                       onClick={() => {
                         setPermProject(p);
                         setPermForm(null);
-                        setConfirmText('');
+                        setDeleteResponsesToo(false);
                       }}
                       className="ka-btn-danger text-xs py-1.5"
                     >
@@ -322,7 +319,7 @@ export const TrashView: React.FC = () => {
                       onClick={() => {
                         setPermForm(q);
                         setPermProject(null);
-                        setConfirmText('');
+                        setDeleteResponsesToo(false);
                       }}
                       className="ka-btn-danger text-xs py-1.5"
                     >
@@ -337,15 +334,15 @@ export const TrashView: React.FC = () => {
         )
       )}
 
-      {/* Exact-Name Confirmation Modal for Permanent Delete */}
+      {/* Simple One-Click Confirmation Modal for Permanent Delete (No Title Re-Type Required) */}
       <Modal
         open={Boolean(permProject || permForm)}
         onClose={() => {
           setPermProject(null);
           setPermForm(null);
-          setConfirmText('');
+          setDeleteResponsesToo(false);
         }}
-        title="Confirm Permanent Delete"
+        title={permProject ? 'Delete Project Permanently?' : 'Delete Questionnaire?'}
         subtitle="This action cannot be undone. Consider exporting a Backup first."
         size="md"
         footer={
@@ -353,10 +350,11 @@ export const TrashView: React.FC = () => {
             <button
               type="button"
               className="ka-btn-secondary"
+              disabled={busy}
               onClick={() => {
                 setPermProject(null);
                 setPermForm(null);
-                setConfirmText('');
+                setDeleteResponsesToo(false);
               }}
             >
               Cancel
@@ -364,62 +362,58 @@ export const TrashView: React.FC = () => {
             <button
               type="button"
               className="ka-btn-danger"
-              disabled={
-                busy ||
-                confirmText.trim() !== (permProject?.title || permForm?.title || '').trim()
-              }
+              disabled={busy}
               onClick={handleConfirmPermanentDelete}
             >
               <Trash2 className="w-4 h-4" />
-              Permanently Delete
+              {busy ? 'Deleting…' : 'Permanently Delete'}
             </button>
           </>
         }
       >
         <div className="space-y-4">
+          <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+            Are you sure you want to permanently delete{' '}
+            <strong>&ldquo;{permProject?.title || permForm?.title}&rdquo;</strong>? This action cannot be undone.
+          </p>
+
           <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2.5 text-xs text-red-800 dark:text-red-200">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <div>
               {permProject ? (
                 <>
-                  You are about to permanently remove <strong>{permProject.title}</strong> along with{' '}
+                  This removes <strong>{permProject.title}</strong> along with{' '}
                   {projectImpacts[permProject.id]?.responses || 0} survey responses,{' '}
                   {projectImpacts[permProject.id]?.questionnaires || 0} questionnaires,{' '}
                   {projectImpacts[permProject.id]?.geoUnits || 0} geographical units,{' '}
-                  {projectImpacts[permProject.id]?.livestockRecords || 0} livestock records,{' '}
-                  {projectImpacts[permProject.id]?.attachments || 0} attachments, and{' '}
-                  {projectImpacts[permProject.id]?.sourceDocuments || 0} uploaded source files.
+                  {projectImpacts[permProject.id]?.livestockRecords || 0} livestock records, and{' '}
+                  {projectImpacts[permProject.id]?.attachments || 0} attachments.
                   All other projects remain 100% untouched.
                 </>
               ) : permForm ? (
                 <>
-                  You are about to permanently remove <strong>{permForm.title}</strong> along with{' '}
-                  {formImpacts[permForm.id]?.responses || 0} survey responses,{' '}
-                  {formImpacts[permForm.id]?.versions || 0} form versions,{' '}
-                  {formImpacts[permForm.id]?.attachments || 0} attachments, and{' '}
-                  {formImpacts[permForm.id]?.sourceDocuments || 0} uploaded source files.
-                  All sibling questionnaires in the same project remain 100% untouched.
+                  Linked data: <strong>{formImpacts[permForm.id]?.responses || 0}</strong> survey response(s),{' '}
+                  <strong>{formImpacts[permForm.id]?.versions || 0}</strong> form version(s),{' '}
+                  <strong>{formImpacts[permForm.id]?.sourceDocuments || 0}</strong> source file(s).
+                  All sibling questionnaires remain 100% untouched.
                 </>
               ) : null}
             </div>
           </div>
 
-          <div>
-            <label className="ka-label">
-              Type exact name to confirm:{' '}
-              <span className="font-mono font-bold text-red-600 dark:text-red-400 normal-case">
-                {permProject?.title || permForm?.title}
+          {permForm && (formImpacts[permForm.id]?.responses || 0) > 0 && (
+            <label className="flex items-start gap-2 text-xs p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteResponsesToo}
+                onChange={(e) => setDeleteResponsesToo(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Also delete <strong>{formImpacts[permForm.id]?.responses}</strong> collected survey response(s) linked to this form. (Leave unchecked to keep responses safely stored!)
               </span>
             </label>
-            <input
-              type="text"
-              className="ka-input mt-1"
-              value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
-              placeholder="Re-type exact title here"
-              autoFocus
-            />
-          </div>
+          )}
         </div>
       </Modal>
     </div>

@@ -545,7 +545,8 @@ export const LivestockEntrySection: React.FC<LivestockEntrySectionProps> = ({
                         key={p}
                         type="button"
                         onClick={() => {
-                          const next = active ? (rec.purpose || []).filter((x) => x !== p) : [...(rec.purpose || []), p];
+                          const cur = Array.from(new Set((rec.purpose || []).map(String)));
+                          const next = cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p];
                           updateRecord(rec.id, { purpose: next, purposeText: next.join(', ') });
                         }}
                         className={`px-2 py-0.5 rounded-md border text-[11px] ${

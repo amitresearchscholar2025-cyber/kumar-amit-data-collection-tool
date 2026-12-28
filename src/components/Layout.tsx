@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Archive,
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   ClipboardList,
   Database,
@@ -30,6 +31,7 @@ import {
 import { useApp } from '../context/AppContext';
 import type { NavSection } from '../types';
 import { runSyncCycle } from '../lib/sync';
+import { ConfirmModal } from './ui/Common';
 
 interface NavItem {
   id: NavSection;
@@ -67,6 +69,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const {
     nav,
     setNav,
+    canGoBack,
+    goBack,
+    exitConfirmOpen,
+    setExitConfirmOpen,
+    confirmExitApp,
     settings,
     updateSettings,
     projects,
@@ -228,6 +235,19 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <Menu className="w-5 h-5" />
             </button>
 
+            {canGoBack && (
+              <button
+                type="button"
+                onClick={goBack}
+                className="ka-btn-ghost p-1.5 px-2 text-xs font-semibold flex items-center gap-1 border border-slate-200 dark:border-slate-700 shrink-0"
+                aria-label="Go back one step"
+                title="Go back one step"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span className="hidden sm:inline">Back</span>
+              </button>
+            )}
+
             <div className="flex items-center gap-2 min-w-0 max-w-md flex-1">
               <span className="hidden sm:inline text-xs font-semibold uppercase tracking-wide text-slate-400 shrink-0">
                 Project
@@ -347,6 +367,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           {children}
         </main>
       </div>
+
+      {/* Exit Confirmation Modal when Back is pressed on Dashboard */}
+      <ConfirmModal
+        open={exitConfirmOpen}
+        title="Exit KumarAmit Data Collection Tool?"
+        message="All saved projects, questionnaires, and draft responses are safely stored offline. Are you sure you want to exit the app?"
+        confirmLabel="Exit App"
+        danger={false}
+        onConfirm={confirmExitApp}
+        onCancel={() => setExitConfirmOpen(false)}
+      />
     </div>
   );
 };
