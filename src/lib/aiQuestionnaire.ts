@@ -490,8 +490,14 @@ export function parseAiQuestionnaireOutput(
 ): GeneratedQuestionnaireDraft {
   const jsonCandidate = extractJsonObjectString(rawText);
   if (!jsonCandidate) {
-    if (meta.allowPlainTextFallback && rawText.trim().length > 5) {
-      const fallback = generateQuestionnaireFromPrompt(rawText.trim(), {
+    const trimmed = rawText.trim();
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const looksLikeQuestionnaireText =
+      lines.filter((l) => /^(?:Q\.?\s*|प्र\.?\s*)?\d+[.):\-]\s+|^[\-•*☐]\s+|\?$/.test(l)).length >= 2 ||
+      lines.filter((l) => l.endsWith('?')).length >= 2;
+
+    if (meta.allowPlainTextFallback && looksLikeQuestionnaireText) {
+      const fallback = generateQuestionnaireFromPrompt(trimmed, {
         includeStandardMeta: meta.includeStandardMeta,
       });
       return {
@@ -503,6 +509,11 @@ export function parseAiQuestionnaireOutput(
           'Tip: For exact options & conditional logic, paste the ready prompt into ChatGPT/Gemini so it returns JSON.',
         ],
       };
+    }
+    if (meta.allowPlainTextFallback) {
+      throw new Error(
+        'Ye JSON ya numbered questionnaire nahi lag raha — shayad aapne apna prompt hi yahan paste kar diya hai! Step 2 ka "Copy Ready AI Prompt" dabakar ChatGPT/Gemini mein paste karein, aur uska JSON jawab Step 3 mein paste karein.'
+      );
     }
     throw new Error('AI ne valid JSON return nahi kiya. Kripya dubara try karein ya JSON reply paste karein.');
   }

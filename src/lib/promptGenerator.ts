@@ -567,6 +567,82 @@ Return ONLY valid JSON (no markdown fences) with shape:
 }
 
 /**
+ * Expands a single narrative prompt sentence (e.g. "Create a survey on rural dairy farming in Sitapur")
+ * into tailored questions matching ONLY the specific topic(s) mentioned — instead of dumping the raw prompt as Question 1!
+ */
+function expandNarrativeTopics(prompt: string, isHindi: boolean): string[] | null {
+  const topics: string[] = [];
+  const add = (hi: string, en: string) => topics.push(isHindi ? hi : en);
+
+  if (/पशुधन|पशुपालन|गाय|भैंस|बकरी|भेड़|\b(?:livestock|cattle|pashupalan|pashudhan|animal\s*husbandry|cow|buffalo|goat|sheep)\b/i.test(prompt)) {
+    add('क्या परिवार के पास पशुधन है?', 'Does the household own livestock?');
+    add('गाय', 'Cow count');
+    add('भैंस', 'Buffalo count');
+    add('बकरी', 'Goat count');
+    add('पशुओं की संख्या', 'Total livestock count');
+    add('पशु चिकित्सा सुविधाएँ', 'Veterinary health services rating');
+  }
+  if (/दूध|दुग्ध|डेयरी|\b(?:milk|dairy|dudh|dugdh)\b/i.test(prompt)) {
+    add('दुग्ध उत्पादन (लीटर/दिन)', 'Daily milk production (liters)');
+    add('पशुपालन से आय', 'Monthly dairy income (INR)');
+    add('क्या दूध बाजार में बेचा जाता है?', 'Do you sell milk in the market?');
+  }
+  if (/कृषि|खेती|फसल|किसान|सिंचाई|\b(?:agriculture|agricultural|farming|farm|crop|kisan|kheti|fasal|irrigation|sinchai)\b/i.test(prompt)) {
+    add('कुल कृषि भूमि (हेक्टेयर में)', 'Total agricultural land area (ha)');
+    add('मुख्य फसल का नाम', 'Primary crop grown');
+    add('सिंचाई का मुख्य साधन', 'Primary irrigation source');
+    add('फसल उत्पादन से वार्षिक आय', 'Annual crop income (INR)');
+  }
+  if (/पानी|पेयजल|भूजल|जल\s*स्रोत|\b(?:water|drinking\s*water|groundwater|pani|jal)\b/i.test(prompt)) {
+    add('पेयजल का मुख्य स्रोत', 'Primary drinking water source');
+    add('पेयजल की गुणवत्ता', 'Water quality rating');
+    add('क्या गर्मियों में पानी की कमी होती है?', 'Do you face water scarcity in summer?');
+  }
+  if (/ट्रैफिक|यातायात|शोर|ध्वनि|प्रदूषण|मास्क|वाहन|\b(?:traffic|commute|noise|pollution|air\s*quality|aqi|mask|vehicle)\b/i.test(prompt)) {
+    add('दैनिक आने-जाने का समय (मिनट)', 'Daily commute time (minutes)');
+    add('मुख्य वाहन प्रकार', 'Primary vehicle type');
+    add('ध्वनि प्रदूषण स्तर (dB)', 'Noise level (dB)');
+    add('मास्क उपयोग', 'Mask usage');
+    add('श्वसन संबंधी समस्याएँ', 'Respiratory issues');
+  }
+  if (/शिक्षा|स्कूल|विद्यालय|छात्र|शिक्षक|\b(?:education|school|college|student|teacher|literacy|shiksha|vidyalaya)\b/i.test(prompt)) {
+    add('शिक्षा का स्तर', 'Education level');
+    add('कुल छात्र संख्या', 'Total student count');
+    add('कुल शिक्षक संख्या', 'Total teacher count');
+    add('क्या विद्यालय में स्मार्ट क्लास उपलब्ध है?', 'Are smart classes available?');
+    add('शिक्षण गुणवत्ता', 'Teaching quality rating');
+  }
+  if (/स्वास्थ्य|अस्पताल|चिकित्सा|बीमारी|टीका|\b(?:health|hospital|clinic|doctor|disease|vaccine|vaccination|swasthya)\b/i.test(prompt)) {
+    add('नजदीकी स्वास्थ्य केंद्र की दूरी (किमी)', 'Distance to nearest health facility (km)');
+    add('स्वास्थ्य सुविधा की गुणवत्ता', 'Healthcare facility rating');
+    add('क्या टीकाकरण उपलब्ध है?', 'Is vaccination available?');
+    add('वार्षिक स्वास्थ्य खर्च', 'Annual health expenditure (INR)');
+  }
+  if (/पर्यटन|पर्यटक|होटल|\b(?:tourism|tourist|hotel|visitor|paryatan)\b/i.test(prompt)) {
+    add('पर्यटक आगमन संख्या', 'Monthly tourist arrival count');
+    add('औसत खर्च (INR)', 'Average tourist spending (INR)');
+    add('स्वच्छता स्तर', 'Cleanliness rating');
+    add('पर्यटकों के सुझाव', 'Visitor feedback');
+  }
+  if (/जलवायु|वर्षा|बारिश|तापमान|पर्यावरण|\b(?:climate|rainfall|weather|temperature|environment|barish)\b/i.test(prompt)) {
+    add('क्या वर्षा पैटर्न में बदलाव आया है?', 'Has the rainfall pattern changed?');
+    add('औसत तापमान प्रभाव', 'Temperature change impact');
+    add('पर्यावरणीय समस्याएँ', 'Major environmental challenges');
+  }
+  if (/योजना|सरकारी|सब्सिडी|मनरेगा|\b(?:scheme|schemes|yojana|subsidy|pm[\s\-]?kisan|mgnrega)\b/i.test(prompt)) {
+    add('सरकारी योजनाएँ', 'Government schemes availed');
+    add('क्या योजना से वास्तविक लाभ मिला?', 'Did you receive actual benefit from the scheme?');
+  }
+  if (/सामाजिक[\s\-]*आर्थिक|आजीविका|रोजगार|आय|विकास|\b(?:socio[\s\-]*economic|livelihood|rural\s*development|income|employment|aajeevika|rozgar)\b/i.test(prompt)) {
+    add('परिवार की सामाजिक-आर्थिक स्थिति', 'Socio-economic status');
+    add('मुख्य आजीविका / व्यवसाय', 'Primary livelihood / occupation');
+    add('वार्षिक पारिवारिक आय', 'Annual household income (INR)');
+  }
+
+  return topics.length >= 2 ? Array.from(new Set(topics)) : null;
+}
+
+/**
  * Zero-cost, offline, STRICTLY PROMPT-FAITHFUL Questionnaire Generator.
  * Builds ONLY the sections & questions described in the user's prompt — NEVER injects fixed unrelated templates!
  */
@@ -580,8 +656,23 @@ export function generateQuestionnaireFromPrompt(
   const requestedCount = extractRequestedCount(clean);
   const { items, titleHint, explicitList } = splitPromptIntoItems(clean);
 
-  // Use the exact prompt items!
+  // Use exact prompt items when user gave a list OR a direct question.
+  // If user wrote a single narrative sentence (e.g. "Create a dairy survey in Sitapur"),
+  // expand ONLY the detected topic(s) so we NEVER paste the prompt itself verbatim as Question 1!
   let finalItems = items.length > 0 ? items : [clean];
+  let expandedFromNarrative = false;
+  let unrecognizedNarrative = false;
+
+  if (!explicitList && finalItems.length <= 1 && !clean.endsWith('?')) {
+    const expanded = expandNarrativeTopics(clean, promptIsHindi);
+    if (expanded && expanded.length >= 2) {
+      finalItems = expanded;
+      expandedFromNarrative = true;
+    } else if (clean.split(/\s+/).length >= 5) {
+      unrecognizedNarrative = true;
+    }
+  }
+
   if (requestedCount && finalItems.length > requestedCount) {
     finalItems = finalItems.slice(0, requestedCount);
   }
@@ -611,7 +702,7 @@ export function generateQuestionnaireFromPrompt(
     });
   }
 
-  // Group prompt items cleanly (1 section if <= 8 items, split into balanced sections if larger)
+  // Group prompt items cleanly (1 section if <= 10 items, split into balanced sections if larger)
   const chunkSize = finalItems.length > 10 ? Math.ceil(finalItems.length / 2) : finalItems.length;
   for (let start = 0; start < finalItems.length; start += chunkSize) {
     const slice = finalItems.slice(start, start + chunkSize);
@@ -631,6 +722,15 @@ export function generateQuestionnaireFromPrompt(
       const q = buildQuestionFromItem(item, secId, idx, usedVars, promptIsHindi);
       questions.push(q);
     });
+  }
+
+  const extraNotes: string[] = [];
+  if (expandedFromNarrative) {
+    extraNotes.push('Aapne ek sentence prompt diya tha — isliye sirf usmein maujood topic(s) ke tailored sawal banaye gaye hain. Exact custom sawalon ke liye comma-separated list likhein ya Free ChatGPT / Gemini Bridge use karein.');
+  } else if (unrecognizedNarrative) {
+    extraNotes.push('⚠ Prompt mein alag-alag topics/sawal detect nahi hue. Exact questionnaire ke liye comma-separated/numbered list likhein, ya "Free ChatGPT / Gemini Bridge" / "Direct AI" tab use karein.');
+  } else {
+    extraNotes.push(`Generated strictly from the ${finalItems.length} item(s) you wrote in your prompt — zero unrelated template questions added.`);
   }
 
   // Optional Consent section (ONLY if user explicitly checked it!)
@@ -678,8 +778,7 @@ export function generateQuestionnaireFromPrompt(
     questions,
     detectedTopics: finalItems,
     notes: [
-      `Generated strictly from the ${finalItems.length} item(s) you wrote in your prompt — zero unrelated template questions added.`,
-      '100% free & offline. For even deeper natural-language AI drafting, you may optionally enter a free Google Gemini API key.',
+      ...extraNotes,
       'Saved ONLY as a Draft — review, edit, add, or remove any question freely.',
     ],
     modeUsed: 'prompt_parser',

@@ -83,6 +83,30 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
     });
   };
 
+  const mergeIntoPreviousAsOption = (qId: string) => {
+    if (!result) return;
+    const idx = result.questions.findIndex((q) => q.id === qId);
+    if (idx <= 0) return;
+    const item = result.questions[idx];
+    const prev = result.questions[idx - 1];
+    const optLabel = item.label.replace(/^(?:\(?[a-zA-Z0-9कखगघङचछजझ]+\)?[.)\-:]|\[\s*[xX✓✔]?\s*\]|[☐☑○●□■▪•✓✔\-*])\s*/, '').trim() || item.label.trim();
+    const prevOpts = prev.options ? [...prev.options] : [];
+    const code = `opt_${prevOpts.length + 1}`;
+    prevOpts.push({ code, label: optLabel });
+    const nextType: QuestionType =
+      prev.type === 'multiple_choice' || /select all|tick all|multiple|एक से अधिक|सभी चुनें/i.test(prev.label)
+        ? 'multiple_choice'
+        : 'single_choice';
+    const nextQuestions = result.questions
+      .filter((q) => q.id !== qId)
+      .map((q) =>
+        q.id === prev.id
+          ? { ...q, type: nextType, options: prevOpts, reviewRequired: false, uncertainReason: undefined }
+          : q
+      );
+    setResult({ ...result, questions: nextQuestions });
+  };
+
   const handleSave = async () => {
     if (!result) return;
     setSaving(true);
@@ -328,7 +352,9 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                       <div className="text-xs font-bold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded">
                         {sec.title}
                       </div>
-                      {secQs.map((q) => (
+                      {secQs.map((q) => {
+                        const globalIdx = result.questions.findIndex((x) => x.id === q.id);
+                        return (
                         <div
                           key={q.id}
                           className={`p-2 rounded-lg border text-xs space-y-1.5 ${
@@ -344,6 +370,16 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                               value={q.label}
                               onChange={(e) => updateQuestion(q.id, { label: e.target.value })}
                             />
+                            {globalIdx > 0 && (
+                              <button
+                                type="button"
+                                className="ka-btn-secondary py-1 px-1.5 text-[10px] shrink-0 whitespace-nowrap"
+                                onClick={() => mergeIntoPreviousAsOption(q.id)}
+                                title="Merge this line into the previous question as an answer option"
+                              >
+                                ↳ Option
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="ka-btn-ghost p-1 text-red-600"
@@ -377,9 +413,23 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                               <span className="text-[10px] text-slate-500">p.{q.sourcePage}</span>
                             )}
                             {q.options && q.options.length > 0 && (
-                              <span className="text-[10px] text-emerald-700">{q.options.length} opts</span>
+                              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                {q.options.length} opts
+                              </span>
                             )}
                           </div>
+                          {q.options && q.options.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {q.options.map((o, oi) => (
+                                <span
+                                  key={`${q.id}-opt-${oi}`}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 text-[10px]"
+                                >
+                                  {o.code}: {o.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                           {q.reviewRequired && (
                             <div className="flex items-center justify-between gap-2 text-[10.5px] text-amber-800 dark:text-amber-300">
                               <span>⚠ Review Required: {q.uncertainReason || 'Verify extracted item'}</span>
@@ -393,7 +443,8 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                             </div>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}

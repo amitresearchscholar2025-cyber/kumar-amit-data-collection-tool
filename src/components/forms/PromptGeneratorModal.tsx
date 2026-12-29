@@ -685,6 +685,14 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
             </div>
           )}
 
+          {draft.notes && draft.notes.length > 0 && (
+            <div className="rounded-lg bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 px-3 py-2 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5">
+              {draft.notes.map((n, ni) => (
+                <div key={ni}>• {n}</div>
+              ))}
+            </div>
+          )}
+
           {/* Editable Title */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50 dark:bg-slate-900/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
             <div>

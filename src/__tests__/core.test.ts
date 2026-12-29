@@ -688,6 +688,95 @@ Let me know if you want changes!`;
     expect(draft.questions[1].type).toBe('currency');
     expect(draft.questions[2].type).toBe('yes_no');
   });
+
+  it('rejects accidentally pasted single-sentence raw prompts in Bridge Step 3', async () => {
+    const { parseAiQuestionnaireOutput } = await import('../lib/aiQuestionnaire');
+    expect(() =>
+      parseAiQuestionnaireOutput(
+        'Mujhe Sitapur jile mein pashupalan aur dudh utpadan par prashnavali chahiye',
+        '',
+        { modeUsed: 'ai_bridge', providerLabel: 'ChatGPT / Gemini Bridge', allowPlainTextFallback: true }
+      )
+    ).toThrow(/Copy Ready AI Prompt|JSON/i);
+  });
+});
+
+describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
+  it('attaches numbered options restarting at 1 under Q-prefixed & plain numbered questions (never turns options into questions)', async () => {
+    const { parseRawTextToQuestionnaire } = await import('../lib/documentConverter');
+    const pdfText = [
+      'Sitapur Household Survey',
+      'Q1. परिवार की आय का मुख्य स्रोत क्या है?',
+      '1. कृषि',
+      '2. पशुपालन',
+      '3. मजदूरी',
+      '4. नौकरी',
+      'Q2. क्या आपके पास पशुधन है?',
+      '1. हाँ',
+      '2. नहीं',
+      'Page 2 of 5',
+      '- 2 -',
+      '1. Education level:',
+      '1. Illiterate',
+      '2. Primary',
+      '3. High School',
+      '4. Graduate',
+      '2. Primary occupation:',
+      '1. Farming',
+      '2. Dairy',
+      '3. Wage labour',
+    ].join('\n');
+
+    const res = parseRawTextToQuestionnaire(pdfText, 'survey.pdf', 'pdf', [{ pageNumber: 1, text: pdfText }], false);
+    expect(res.questions.length).toBe(4);
+    expect(res.questions[0].type).toBe('single_choice');
+    expect(res.questions[0].options?.map((o) => o.label)).toEqual(['कृषि', 'पशुपालन', 'मजदूरी', 'नौकरी']);
+    expect(res.questions[1].options?.map((o) => o.label)).toEqual(['हाँ', 'नहीं']);
+    expect(res.questions[2].options?.map((o) => o.label)).toEqual(['Illiterate', 'Primary', 'High School', 'Graduate']);
+    expect(res.questions[3].options?.map((o) => o.label)).toEqual(['Farming', 'Dairy', 'Wage labour']);
+  });
+
+  it('parses Devanagari (क)/(ख)/(ग)/(घ), paren (1)/(2), inline multi-column PDF options, checkboxes, and bracket options', async () => {
+    const { parseRawTextToQuestionnaire } = await import('../lib/documentConverter');
+    const pdfText = [
+      'Rural Field Schedule',
+      '1. पीने के पानी का मुख्य स्रोत क्या है?',
+      '(क) हैंडपंप',
+      '(ख) नल',
+      '(ग) कुआँ',
+      '(घ) बोरवेल',
+      '2. Land ownership type?',
+      '(1) Owned',
+      '(2) Leased in',
+      '(3) Sharecropping',
+      '3. Gender:  a) Male   b) Female   c) Other',
+      '4. Animals owned:  ☐ Cow  ☐ Buffalo  ☐ Goat  ☐ Sheep',
+      '5. Social Category (General / OBC / SC / ST)',
+      '6. सिंचाई का साधन:  (क) नहर  (ख) नलकूप  (ग) तालाब',
+    ].join('\n');
+
+    const res = parseRawTextToQuestionnaire(pdfText, 'hindi_survey.pdf', 'pdf', [{ pageNumber: 1, text: pdfText }], false);
+    expect(res.questions.length).toBe(6);
+    expect(res.questions[0].options?.map((o) => o.label)).toEqual(['हैंडपंप', 'नल', 'कुआँ', 'बोरवेल']);
+    expect(res.questions[1].options?.map((o) => o.label)).toEqual(['Owned', 'Leased in', 'Sharecropping']);
+    expect(res.questions[2].options?.map((o) => o.label)).toEqual(['Male', 'Female', 'Other']);
+    expect(res.questions[3].options?.map((o) => o.label)).toEqual(['Cow', 'Buffalo', 'Goat', 'Sheep']);
+    expect(res.questions[4].options?.map((o) => o.label)).toEqual(['General', 'OBC', 'SC', 'ST']);
+    expect(res.questions[5].options?.map((o) => o.label)).toEqual(['नहर', 'नलकूप', 'तालाब']);
+  });
+
+  it('expands single-sentence narrative prompts into tailored topic questions instead of pasting the prompt verbatim', async () => {
+    const { generateQuestionnaireFromPrompt } = await import('../lib/promptGenerator');
+    const en = generateQuestionnaireFromPrompt('Create a survey on rural dairy farming in Sitapur');
+    expect(en.questions.length).toBeGreaterThanOrEqual(3);
+    expect(en.questions[0].label.toLowerCase()).not.toContain('create a survey');
+    expect(en.questions.some((q) => /milk|dairy/i.test(q.label))).toBe(true);
+
+    const hi = generateQuestionnaireFromPrompt('मुझे सीतापुर जिले में ग्रामीण पशुपालन पर एक प्रश्नावली चाहिए');
+    expect(hi.questions.length).toBeGreaterThanOrEqual(5);
+    expect(hi.questions[0].label).not.toContain('मुझे सीतापुर');
+    expect(hi.questions.some((q) => /गाय|भैंस|बकरी|पशुधन/.test(q.label))).toBe(true);
+  });
 });
 
 

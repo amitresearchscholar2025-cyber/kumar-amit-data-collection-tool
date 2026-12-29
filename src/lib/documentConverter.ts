@@ -74,7 +74,7 @@ async function extractFromPdf(
       const str = (item.str || '').trim();
       if (!str) continue;
       const y = item.transform ? Math.round(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+      if (lastY !== null && y !== null && Math.abs(y - lastY) > 3) {
         if (currentLine.trim()) lines.push(currentLine.trim());
         currentLine = str;
       } else {
@@ -389,7 +389,11 @@ export function parseRawTextToQuestionnaire(
       currentQuestion.type = 'yes_no';
       currentQuestion.options = [{ code: 'Yes', label: 'Yes', labelHi: 'हाँ' }, { code: 'No', label: 'No', labelHi: 'नहीं' }];
     }
-    if (currentQuestion.options && currentQuestion.options.length > 0 && currentQuestion.type === 'short_text') {
+    if (
+      currentQuestion.options &&
+      currentQuestion.options.length > 0 &&
+      !['single_choice', 'multiple_choice', 'dropdown', 'ranking', 'yes_no', 'matrix'].includes(currentQuestion.type)
+    ) {
       currentQuestion.type = /tick all|select all|multiple|एक से अधिक|सभी चुनें/i.test(currentQuestion.label)
         ? 'multiple_choice'
         : 'single_choice';
@@ -415,110 +419,281 @@ export function parseRawTextToQuestionnaire(
   };
 
   const sectionRe = /^(section|part|module|भाग|खंड|अनुभाग|अध्याय)\s*[A-Za-z0-9IVX]+[:.\-–\s]*/i;
-  const questionRe = /^(?:Q\.?\s*|प्र\.?\s*|प्रश्न\s*)?(\d+(?:\.\d+)*)[.):\-]\s+(.+)$/i;
-  const optionRe = /^(?:\(?([a-hA-H]|[ivx]{1,4}|[1-9])\)?[.)]|\[\s*[xX✓✔]?\s*\]|[☐☑○●□▪•\-*])\s+(.+)$/;
+  const pageFooterRe = /^(?:page\s*\d+(?:\s*of\s*\d+)?|पृष्ठ\s*\d+(?:\s*\/\s*\d+)?|[-–—]\s*\d+\s*[-–—]|\d{1,3})$/i;
+  const qPrefixRe = /^(?:Q\.?\s*|प्र\.?\s*|प्रश्न\s*)(\d+(?:\.\d+)*)[.):\-]?\s*(.+)$/i;
+  const plainNumRe = /^(\d{1,3})(?:\.(\d+))?\s*([.)\-:])\s*(.+)$/;
+  const parenNumOptRe = /^\((\d{1,2})\)\s*(.+)$/;
+  const hindiLetterOptRe = /^\(?([कखगघङचछजझटठडढणतथदधन])\)?[.)\-:]\s*(.+)$/;
+  const alphaOptRe = /^\(?([a-zA-Z])\)?[.)]\s*(.+)$/;
+  const romanOptRe = /^\(?(i{1,3}|iv|vi{0,3}|ix|x)\)?[.)]\s*(.+)$/i;
+  const symbolOptRe = /^(?:\[\s*[xX✓✔]?\s*\]|[☐☑○●□■▪•✓✔–—\-*])\s*(.+)$/;
   const skipHintRe = /(if\s+yes|if\s+no|skip\s+to|go\s+to|यदि\s+हाँ|यदि\s+नहीं|जाएँ)/i;
+
+  let currentQNum: number | null = null;
+  let currentQPrefixed = false;
+  let lastOptNum: number | null = null;
+
+  const addOptionToCurrent = (optText: string, optCode?: string) => {
+    if (!currentQuestion) return;
+    const cleaned = optText.trim().replace(/[।,;]+$/, '').trim();
+    if (!cleaned) return;
+    if (currentOptsInferred) {
+      currentQuestion.options = [];
+      currentOptsInferred = false;
+    }
+    currentQuestion.options = currentQuestion.options || [];
+    const code = optCode || (slugifyVariableName(cleaned) !== 'var_field' ? slugifyVariableName(cleaned) : `opt_${currentQuestion.options.length + 1}`);
+    if (!currentQuestion.options.some((o) => o.label.toLowerCase() === cleaned.toLowerCase())) {
+      currentQuestion.options.push({ code, label: cleaned });
+    }
+    if (/other\s*\(?specify|अन्य\s*\(?लिखें/i.test(cleaned)) {
+      currentQuestion.allowOtherSpecify = true;
+    }
+  };
+
+  /**
+   * Splits multiple inline options merged onto one PDF line, e.g.:
+   *   "5. Gender:  a) Male   b) Female   c) Other"
+   *   "☐ Cow  ☐ Buffalo  ☐ Goat"
+   *   "(1) Yes  (2) No"
+   *   "(क) नहर  (ख) नलकूप  (ग) तालाब"
+   */
+  const splitInlineOptions = (line: string): { head: string; opts: Array<{ code: string; label: string; num?: number }> } | null => {
+    // Pattern A: checkbox / circle / bullet repeated >= 2 times on one line
+    const symSplit = line.split(/\s*(?:\[\s*[xX✓✔]?\s*\]|[☐☑○●□■▪•✓✔])\s*/).map((s) => s.trim());
+    if (symSplit.length >= 3) {
+      const head = symSplit[0];
+      const opts = symSplit
+        .slice(1)
+        .filter((s) => s.length >= 1 && s.length <= 80)
+        .map((s, idx) => ({
+          code: slugifyVariableName(s) !== 'var_field' ? slugifyVariableName(s) : `opt_${idx + 1}`,
+          label: s,
+        }));
+      if (opts.length >= 2) return { head, opts };
+    }
+
+    // Pattern B: labeled markers repeated >= 2 times: a) / (a) / (क) / क) / (1) / 1) / (i)
+    const markerRe = /(?:^|\s)(?:\(([a-zA-Z]|[कखगघङचछजझटठडढणतथदधन]|\d{1,2}|i{1,3}|iv|vi{0,2}|ix|x)\)|([a-zA-Z]|[कखगघङचछजझटठडढणतथदधन]|\d{1,2})[)])\s+/g;
+    const matches = Array.from(line.matchAll(markerRe));
+    if (matches.length >= 2) {
+      const firstIdx = matches[0].index ?? 0;
+      const head = line.slice(0, firstIdx).trim();
+      const opts: Array<{ code: string; label: string; num?: number }> = [];
+      for (let m = 0; m < matches.length; m++) {
+        const start = (matches[m].index ?? 0) + matches[m][0].length;
+        const end = m + 1 < matches.length ? (matches[m + 1].index ?? line.length) : line.length;
+        const lbl = line.slice(start, end).trim();
+        const rawCode = (matches[m][1] || matches[m][2] || `${m + 1}`).toLowerCase();
+        if (lbl && lbl.length <= 80) {
+          const isNum = /^\d+$/.test(rawCode);
+          opts.push({ code: rawCode, label: lbl, ...(isNum ? { num: Number(rawCode) } : {}) });
+        }
+      }
+      if (opts.length >= 2) return { head, opts };
+    }
+    return null;
+  };
+
+  /**
+   * Extracts inline bracket options like "Caste (General / OBC / SC / ST)" -> options array
+   */
+  const extractTrailingParenOptions = (text: string): Array<{ code: string; label: string }> | null => {
+    const m = text.match(/\(([^)]{3,120})\)\s*[?:.]*$/);
+    if (!m?.[1] || !/[\/]/.test(m[1])) return null;
+    const parts = m[1].split(/\s*\/\s*/).map((s) => s.trim()).filter((s) => s.length >= 1 && s.length <= 40);
+    if (parts.length >= 2 && parts.length <= 10 && !/^specify|लिखें|optional/i.test(parts[0])) {
+      return parts.map((p, idx) => ({
+        code: slugifyVariableName(p) !== 'var_field' ? slugifyVariableName(p) : `opt_${idx + 1}`,
+        label: p,
+      }));
+    }
+    return null;
+  };
+
+  const startNewQuestion = (
+    fullLabel: string,
+    bodyText: string,
+    pageNumber: number,
+    isOcr: boolean | undefined,
+    confidence: number | undefined,
+    qNum: number | null,
+    prefixed: boolean
+  ) => {
+    finalizeQuestion();
+    if (!currentSection) currentSection = ensureSection('1. General Section');
+    const inferred = inferQuestionType(bodyText);
+    const lowConf = Boolean(isOcr && (confidence ?? 100) < 75);
+    const varName = makeUniqueVar(bodyText, questions.length + 1);
+    const hasSkip = skipHintRe.test(fullLabel);
+    const bracketOpts = !inferred.options ? extractTrailingParenOptions(bodyText) : null;
+
+    currentQuestion = {
+      id: generateId('q'),
+      sectionId: currentSection.id,
+      order: questions.filter((q) => q.sectionId === currentSection!.id).length,
+      type: bracketOpts ? (bracketOpts.length === 2 && bracketOpts.some((o) => /^(yes|हाँ)$/i.test(o.label)) ? 'yes_no' : 'single_choice') : inferred.type,
+      variableName: varName,
+      exportColumnName: varName,
+      label: fullLabel.trim(),
+      required: /\*/.test(fullLabel),
+      options: inferred.options || (bracketOpts || undefined),
+      originalText: fullLabel.trim(),
+      sourcePage: pageNumber,
+      reviewRequired: (!bracketOpts && inferred.reviewRequired) || lowConf || hasSkip,
+      uncertainReason: lowConf
+        ? `OCR confidence ${confidence}% (page ${pageNumber}) — verify text carefully`
+        : hasSkip
+          ? 'Skip/conditional hint detected — configure rule in builder'
+          : bracketOpts
+            ? undefined
+            : inferred.uncertainReason,
+    };
+    currentOptsInferred = Boolean(inferred.options?.length && !bracketOpts);
+    currentQNum = qNum;
+    currentQPrefixed = prefixed;
+    lastOptNum = null;
+  };
 
   const startIdx = firstLineConsumed ? 1 : 0;
   for (let i = startIdx; i < taggedLines.length; i++) {
     const { line, pageNumber, isOcr, confidence } = taggedLines[i];
 
+    // Skip empty/noise page headers/footers like "Page 2 of 5", "- 3 -", standalone "2"
+    if (pageFooterRe.test(line)) continue;
+
     // 1. Section heading detection
     if (sectionRe.test(line)) {
       finalizeQuestion();
       currentSection = ensureSection(line);
+      currentQNum = null;
+      currentQPrefixed = false;
+      lastOptNum = null;
       continue;
     }
 
-    // 2. Numbered question detection (preserves exact numbering & wording!)
-    const qm = line.match(questionRe);
-    if (qm && qm[2].length >= 2) {
-      finalizeQuestion();
-      if (!currentSection) currentSection = ensureSection('1. General Section');
-      const fullLabel = line; // Preserve original numbering & exact wording!
-      const inferred = inferQuestionType(qm[2]);
-      const lowConf = Boolean(isOcr && (confidence ?? 100) < 75);
-      const varName = makeUniqueVar(qm[2], questions.length + 1);
-      const hasSkip = skipHintRe.test(line);
-
-      currentQuestion = {
-        id: generateId('q'),
-        sectionId: currentSection.id,
-        order: questions.filter((q) => q.sectionId === currentSection!.id).length,
-        type: inferred.type,
-        variableName: varName,
-        exportColumnName: varName,
-        label: fullLabel,
-        required: /\*/.test(line),
-        options: inferred.options,
-        originalText: line,
-        sourcePage: pageNumber,
-        reviewRequired: inferred.reviewRequired || lowConf || hasSkip,
-        uncertainReason: lowConf
-          ? `OCR confidence ${confidence}% (page ${pageNumber}) — verify text carefully`
-          : hasSkip
-            ? 'Skip/conditional hint detected — configure rule in builder'
-            : inferred.uncertainReason,
-      };
-      currentOptsInferred = Boolean(inferred.options?.length);
-      continue;
-    }
-
-    // 3. Option detection (attach to active question without reordering; replace inferred defaults!)
-    const om = line.match(optionRe);
-    if (om && currentQuestion && om[2].length <= 140) {
-      const optText = om[2].trim();
-      const optCode = om[1] ? om[1].toLowerCase() : slugifyVariableName(optText) || `opt_${(currentQuestion.options?.length || 0) + 1}`;
-      if (currentOptsInferred) {
-        currentQuestion.options = [];
-        currentOptsInferred = false;
+    // 2. Check inline multi-column options on a SINGLE line (super common in PDFs!)
+    const inline = splitInlineOptions(line);
+    if (inline) {
+      if (inline.head && inline.head.length >= 4) {
+        // E.g. "5. Gender:  a) Male  b) Female  c) Other"
+        const qpm = inline.head.match(qPrefixRe);
+        const pnm = !qpm ? inline.head.match(plainNumRe) : null;
+        const bodyText = qpm ? qpm[2] : pnm ? pnm[4] : inline.head;
+        const qNum = qpm ? Number(qpm[1]) : pnm ? Number(pnm[1]) : null;
+        startNewQuestion(inline.head, bodyText, pageNumber, isOcr, confidence, qNum, Boolean(qpm));
       }
-      currentQuestion.options = currentQuestion.options || [];
-      currentQuestion.options.push({ code: optCode, label: optText });
-      if (/other\s*\(?specify|अन्य\s*\(?लिखें/i.test(optText)) {
-        currentQuestion.allowOtherSpecify = true;
+      if (currentQuestion) {
+        for (const o of inline.opts) {
+          addOptionToCurrent(o.label, o.code);
+          if (o.num !== undefined) lastOptNum = o.num;
+        }
+        continue;
       }
+    }
+
+    // 3. Explicit Q-prefixed question (e.g. "Q1. ...", "प्र. 2 ...", "प्रश्न 3: ...")
+    const qpm = line.match(qPrefixRe);
+    if (qpm && qpm[2].length >= 2) {
+      startNewQuestion(line, qpm[2], pageNumber, isOcr, confidence, Number(qpm[1]), true);
       continue;
     }
 
-    // 4. Inline slash-separated options or skip instruction line
-    if (currentQuestion && skipHintRe.test(line)) {
-      currentQuestion.description = currentQuestion.description ? `${currentQuestion.description} ${line}` : line;
-      currentQuestion.reviewRequired = true;
-      currentQuestion.uncertainReason = currentQuestion.uncertainReason || 'Skip/conditional instruction found — review logic';
+    // 4. Parenthesized numeric option "(1) Option", "(2) Option" -> ALWAYS option if a question is open!
+    const pno = line.match(parenNumOptRe);
+    if (pno && currentQuestion && pno[2].length <= 120 && !pno[2].endsWith('?')) {
+      addOptionToCurrent(pno[2], pno[1]);
+      lastOptNum = Number(pno[1]);
       continue;
     }
 
-    // 5. Standalone unnumbered question ending with '?'
-    if (line.endsWith('?') && line.length >= 6) {
-      finalizeQuestion();
-      if (!currentSection) currentSection = ensureSection('1. General Section');
-      const inferred = inferQuestionType(line);
-      const varName = makeUniqueVar(line, questions.length + 1);
-      currentQuestion = {
-        id: generateId('q'),
-        sectionId: currentSection.id,
-        order: questions.filter((q) => q.sectionId === currentSection!.id).length,
-        type: inferred.type,
-        variableName: varName,
-        exportColumnName: varName,
-        label: line,
-        required: /\*/.test(line),
-        options: inferred.options,
-        originalText: line,
-        sourcePage: pageNumber,
-        reviewRequired: inferred.reviewRequired || Boolean(isOcr && (confidence ?? 100) < 75),
-        uncertainReason: inferred.uncertainReason,
-      };
-      continue;
-    }
-
-    // 6. Continuation line: append to current question description or preserve as info_text so NOTHING is ever dropped!
+    // 5. Letter / Hindi Devanagari letter / Roman / checkbox symbol option -> CHECK BEFORE questionRe!
     if (currentQuestion) {
-      currentQuestion.description = currentQuestion.description ? `${currentQuestion.description} ${line}` : line;
-      if (currentQuestion.options && currentQuestion.options.length > 0 && !currentQuestion.reviewRequired) {
-        currentQuestion.reviewRequired = true;
-        currentQuestion.uncertainReason = 'Extra text after options preserved in description — verify if it is a separate question/note';
+      const hlo = line.match(hindiLetterOptRe);
+      if (hlo && hlo[2].length <= 140) {
+        addOptionToCurrent(hlo[2], hlo[1]);
+        continue;
+      }
+      const rmo = line.match(romanOptRe);
+      // Avoid hijacking single-letter 'I.' sentence or 'X.' when clearly long question
+      if (rmo && rmo[2].length <= 140 && !rmo[2].endsWith('?')) {
+        addOptionToCurrent(rmo[2], rmo[1].toLowerCase());
+        continue;
+      }
+      const alo = line.match(alphaOptRe);
+      if (alo && alo[2].length <= 140 && !alo[2].endsWith('?')) {
+        addOptionToCurrent(alo[2], alo[1].toLowerCase());
+        continue;
+      }
+      const syo = line.match(symbolOptRe);
+      if (syo && syo[1].length <= 140) {
+        addOptionToCurrent(syo[1]);
+        continue;
+      }
+    }
+
+    // 6. Plain numbered line: "1. Text", "2) Text", "1.1 Text" — carefully distinguish QUESTION vs NUMBERED OPTION!
+    const pnm = line.match(plainNumRe);
+    if (pnm && pnm[4].length >= 1) {
+      const num = Number(pnm[1]);
+      const isSubDecimal = Boolean(pnm[2]);
+      const sep = pnm[3];
+      const text = pnm[4].trim();
+
+      const looksLikeNewQuestion =
+        text.endsWith('?') ||
+        text.endsWith(':') ||
+        isSubDecimal ||
+        text.length > 95 ||
+        (currentQNum !== null && num === currentQNum + 1 && !currentQPrefixed && (lastOptNum === null || num !== lastOptNum + 1));
+
+      const looksLikeNumberedOption =
+        Boolean(currentQuestion) &&
+        !isSubDecimal &&
+        !text.endsWith('?') &&
+        text.length <= 95 &&
+        !looksLikeNewQuestion &&
+        (
+          (lastOptNum !== null && num === lastOptNum + 1) ||
+          (num === 1 && currentQPrefixed) ||
+          (num === 1 && currentQNum !== null && sep === ')') ||
+          (num === 1 && currentQNum !== null && (currentQuestion!.label.endsWith('?') || currentQuestion!.label.endsWith(':') || num <= currentQNum)) ||
+          (currentQNum !== null && num < currentQNum && num >= 1 && num <= 12)
+        );
+
+      if (looksLikeNumberedOption) {
+        addOptionToCurrent(text, String(num));
+        lastOptNum = num;
+        continue;
+      }
+
+      if (text.length >= 2) {
+        startNewQuestion(line, text, pageNumber, isOcr, confidence, num, false);
+        continue;
+      }
+    }
+
+    // 7. Skip instruction line attached to current question
+    const activeQ = currentQuestion as QuestionDef | null;
+    if (activeQ && skipHintRe.test(line)) {
+      activeQ.description = activeQ.description ? `${activeQ.description} ${line}` : line;
+      activeQ.reviewRequired = true;
+      activeQ.uncertainReason = activeQ.uncertainReason || 'Skip/conditional instruction found — review logic';
+      continue;
+    }
+
+    // 8. Standalone unnumbered question ending with '?'
+    if (line.endsWith('?') && line.length >= 6) {
+      startNewQuestion(line, line, pageNumber, isOcr, confidence, null, false);
+      continue;
+    }
+
+    // 9. Continuation line: append to current question description or preserve as info_text so NOTHING is dropped
+    if (activeQ) {
+      activeQ.description = activeQ.description ? `${activeQ.description} ${line}` : line;
+      if (activeQ.options && activeQ.options.length > 0 && !activeQ.reviewRequired) {
+        activeQ.reviewRequired = true;
+        activeQ.uncertainReason = 'Extra text after options preserved in description — verify if it is a separate question/note';
       }
     } else if (line.length > 3) {
       if (!currentSection) currentSection = ensureSection('1. General Section');
