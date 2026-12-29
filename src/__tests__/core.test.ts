@@ -834,6 +834,59 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(cleaned).toContain('(क) हाँ (ख) नहीं');
     expect(cleaned).toContain('Q3. प्रतिदिन कुल दुग्ध उत्पादन बताइए।');
   });
+
+  it('keeps every PDF section separate across Hindi (भाग क/खंड-अ), Roman (I./II.), Letter (A./B.), ALL-CAPS, and named headings', async () => {
+    const { parseRawTextToQuestionnaire } = await import('../lib/documentConverter');
+
+    // Case 1: Hindi lettered sections (भाग क / खंड - ख / अनुभाग 3)
+    const hindiText = [
+      'सीतापुर शोध सर्वेक्षण',
+      'भाग क: सामान्य जानकारी',
+      '1. गाँव का नाम क्या है?',
+      '2. उत्तरदाता की आयु कितनी है?',
+      'खंड - ख: पशुपालन विवरण',
+      '1. क्या आपके पास पशुधन है?',
+      '(क) हाँ',
+      '(ख) नहीं',
+      'अनुभाग (3) सरकारी योजनाएँ',
+      '1. कौन-सी योजना का लाभ मिला?',
+    ].join('\n');
+    const hiRes = parseRawTextToQuestionnaire(hindiText, 'hindi.pdf', 'pdf', [{ pageNumber: 1, text: hindiText }], false);
+    expect(hiRes.sections.length).toBe(3);
+    expect(hiRes.sections.map((s) => s.title)).toEqual([
+      'भाग क: सामान्य जानकारी',
+      'खंड - ख: पशुपालन विवरण',
+      'अनुभाग (3) सरकारी योजनाएँ',
+    ]);
+    expect(hiRes.questions.filter((q) => q.sectionId === hiRes.sections[0].id).length).toBe(2);
+    expect(hiRes.questions.filter((q) => q.sectionId === hiRes.sections[1].id).length).toBe(1);
+    expect(hiRes.questions.filter((q) => q.sectionId === hiRes.sections[2].id).length).toBe(1);
+
+    // Case 2: Roman, uppercase letter, and ALL-CAPS headings (NO word "Section")
+    const engText = [
+      'A. GENERAL INFORMATION',
+      '1. Village Name:',
+      '2. Respondent Age:',
+      'B. LIVESTOCK DETAILS',
+      '1. Total Cows:',
+      'II. AGRICULTURAL PROFILE',
+      '1. Total farmland in acres:',
+      'VERIFICATION AND CONSENT',
+      '1. Signature:',
+    ].join('\n');
+    const enRes = parseRawTextToQuestionnaire(engText, 'eng.pdf', 'pdf', [{ pageNumber: 1, text: engText }], false);
+    expect(enRes.sections.length).toBe(4);
+    expect(enRes.sections.map((s) => s.title)).toEqual([
+      'A. GENERAL INFORMATION',
+      'B. LIVESTOCK DETAILS',
+      'II. AGRICULTURAL PROFILE',
+      'VERIFICATION AND CONSENT',
+    ]);
+    expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[0].id).length).toBe(2);
+    expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[1].id).length).toBe(1);
+    expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[2].id).length).toBe(1);
+    expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[3].id).length).toBe(1);
+  });
 });
 
 

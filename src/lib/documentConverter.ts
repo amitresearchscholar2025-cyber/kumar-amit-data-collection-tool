@@ -596,11 +596,69 @@ export function parseRawTextToQuestionnaire(
     }
   }
 
+  const explicitSectionRe =
+    /^(?:(?:section|sec\.?|part|pt\.?|module|chapter|unit|group|schedule|appendix|annexure)\s*(?:[-–—:]\s*)?(?:\(?[A-Za-z0-9IVX]+\)?)(?:[\s.:–—\-]|$)|(?:भाग|उप[\s\-]?भाग|खंड|खण्ड|उप[\s\-]?खंड|अनुभाग|अध्याय|प्रपत्र|परिशिष्ट|अंश)\s*(?:[-–—:]\s*)?(?:\(?[A-Za-z0-9IVXकखगघङचछजझटठडढणतथदधनअआइईउऊएऐओऔबस०-९]+\)?)(?:[\s.:–—\-]|$))/i;
+
+  const namedSectionKeywordRe =
+    /^(?:general\s+information|respondent\s+identification|identification\s+(?:details|particulars)|household\s+(?:profile|information|details)|socio[\s\-]?economic\s+(?:profile|status|details)|demographic\s+(?:profile|details)|livestock\s+(?:details|profile|information|holdings|records)|agricultural?\s+(?:details|profile|information|practices)|land[\s\-]?use\s+(?:details|profile)|water\s+resources?|health\s+(?:and|&)\s+sanitation|government\s+schemes?|income\s+(?:and|&)\s+expenditure|migration\s+details|verification\s+(?:and|&)\s+consent|सामान्य\s+जानकारी|उत्तरदाता\s+(?:की\s+)?पहचान|परिवार\s+(?:का|की)\s+(?:विवरण|परिचय|सामान्य\s+जानकारी)|सामाजिक[\s\-]?आर्थिक\s+(?:स्थिति|प्रोफाइल|विवरण)|पशुपालन\s+(?:विवरण|जानकारी|गतिविधियाँ)|कृषि\s+(?:विवरण|जानकारी)|जल\s+संसाधन|सरकारी\s+योजनाएँ|आय\s+(?:एवं|और)\s+व्यय|स्वास्थ्य\s+(?:एवं|और)\s+स्वच्छता|सत्यापन\s+(?:एवं|और)\s+सहमति)\s*[:\-–—.]?\s*$/i;
+
+  const sectionHintWordRe =
+    /\b(?:information|profile|details|particulars|identification|status|holdings|practices|resources?|schemes?|income|expenditure|summary|consent|verification|background|overview|demograph\w*|socio[\s\-]?economic|livestock|agricultur\w*|health|sanitation|education|livelihood|infrastructure|environment|climate|migration)\b|जानकारी|विवरण|परिचय|पहचान|स्थिति|प्रोफाइल|पशुपालन|कृषि|आजीविका|योजनाएँ|योजना|स्वास्थ्य|शिक्षा|आय|व्यय|संसाधन|पर्यावरण|जलवायु|सत्यापन|सहमति/i;
+
+  const upperRomanSecRe = /^(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)[.):\-–—]\s+(.{3,85})$/;
+  const upperAlphaSecRe = /^([A-H])[.):\-–—]\s+(.{3,85})$/;
+  const numSectionCapsRe = /^(\d{1,2})\s*[.):\-–—]\s+([A-Z][A-Z0-9\s&/,()\-:]{4,70})$/;
+
+  const isSectionHeading = (ln: string, activeQ: QuestionDef | null): boolean => {
+    const s = ln.trim();
+    if (!s || s.length > 110 || s.endsWith('?')) return false;
+    if (explicitSectionRe.test(s)) return true;
+    if (namedSectionKeywordRe.test(s)) return true;
+
+    // Numbered ALL-CAPS section like "1. GENERAL INFORMATION" / "2. LIVESTOCK DETAILS"
+    const nc = s.match(numSectionCapsRe);
+    if (nc && /[A-Z]{3,}/.test(nc[2]) && (!activeQ || nc[2].split(/\s+/).length >= 2)) {
+      return true;
+    }
+
+    // Uppercase Roman numeral heading like "II. SOCIO-ECONOMIC PROFILE" or "III. Livestock Details:"
+    const ur = s.match(upperRomanSecRe);
+    if (ur) {
+      const rest = ur[2].trim();
+      const isAllCaps = rest === rest.toUpperCase() && /[A-Z]{2,}/.test(rest);
+      if (isAllCaps || rest.endsWith(':') || sectionHintWordRe.test(rest) || !activeQ) {
+        return true;
+      }
+    }
+
+    // Uppercase letter heading like "B. LIVESTOCK DETAILS" or "B. Livestock Profile:" (NOT short options like "B. Male" or "B. Cow")
+    const ua = s.match(upperAlphaSecRe);
+    if (ua) {
+      const rest = ua[2].trim();
+      const isAllCapsMulti = rest === rest.toUpperCase() && rest.split(/\s+/).length >= 2 && /[A-Z]{3,}/.test(rest);
+      const hasAlphaLowerOptsOnPrev = Boolean(activeQ?.options?.some((o) => /^[a-h]$/.test(o.code) || /^\d+$/.test(o.code)));
+      if (isAllCapsMulti || rest.endsWith(':') || (sectionHintWordRe.test(rest) && (rest.split(/\s+/).length >= 2 || hasAlphaLowerOptsOnPrev || !activeQ))) {
+        return true;
+      }
+    }
+
+    // Standalone ALL-CAPS multi-word heading like "HOUSEHOLD PROFILE" / "LIVESTOCK HOLDINGS"
+    if (
+      /^[A-Z][A-Z0-9\s&/,()\-:]{6,75}$/.test(s) &&
+      s.split(/\s+/).length >= 2 &&
+      !/(?:SELECT|TICK|PLEASE|YES|NO|NONE|OTHER)\b/.test(s)
+    ) {
+      return true;
+    }
+
+    return false;
+  };
+
   let title = fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Uploaded Questionnaire';
   let firstLineConsumed = false;
   if (taggedLines.length > 0) {
     const first = taggedLines[0].line;
-    if (!/^(\d+\.|q\.?\s*\d+|section|part|भाग|खंड)/i.test(first) && first.length <= 140) {
+    if (!/^(\d+\.|q\.?\s*\d+)/i.test(first) && !isSectionHeading(first, null) && first.length <= 140) {
       title = first;
       firstLineConsumed = true;
     }
@@ -647,7 +705,6 @@ export function parseRawTextToQuestionnaire(
     return v;
   };
 
-  const sectionRe = /^(section|part|module|भाग|खंड|अनुभाग|अध्याय)\s*[A-Za-z0-9IVX]+[:.\-–\s]*/i;
   const pageFooterRe = /^(?:page\s*\d+(?:\s*of\s*\d+)?|पृष्ठ\s*\d+(?:\s*\/\s*\d+)?|[-–—]\s*\d+\s*[-–—]|\d{1,3})$/i;
   const qPrefixRe = /^(?:Q\.?\s*|प्र\.?\s*|प्रश्न\s*)(\d+(?:\.\d+)*)[.):\-]?\s*(.+)$/i;
   const plainNumRe = /^(\d{1,3})(?:\.(\d+))?\s*([.)\-:])\s*(.+)$/;
@@ -791,8 +848,8 @@ export function parseRawTextToQuestionnaire(
     // Skip empty/noise page headers/footers like "Page 2 of 5", "- 3 -", standalone "2"
     if (pageFooterRe.test(line)) continue;
 
-    // 1. Section heading detection
-    if (sectionRe.test(line)) {
+    // 1. Section heading detection (Hindi भाग/खंड/अनुभाग, Sec/Part, Roman II., Letter B., ALL-CAPS & named headers)
+    if (isSectionHeading(line, currentQuestion)) {
       finalizeQuestion();
       currentSection = ensureSection(line);
       currentQNum = null;

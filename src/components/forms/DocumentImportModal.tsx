@@ -120,6 +120,56 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
     setResult({ ...result, questions: nextQuestions });
   };
 
+  const splitIntoNewSection = (qId: string) => {
+    if (!result) return;
+    const idx = result.questions.findIndex((q) => q.id === qId);
+    if (idx < 0) return;
+    const target = result.questions[idx];
+    const cleanSecTitle = target.label.replace(/[:।]+$/, '').trim() || `Section ${result.sections.length + 1}`;
+    const newSecId = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const prevSecIdx = result.sections.findIndex((s) => s.id === target.sectionId);
+    const nextSections = [...result.sections];
+    nextSections.splice(Math.max(0, prevSecIdx + 1), 0, {
+      id: newSecId,
+      title: cleanSecTitle,
+      order: nextSections.length,
+    });
+    const reorderedSections = nextSections.map((s, i) => ({ ...s, order: i }));
+
+    // Move this item (if it's info_text, remove the heading item itself; else move it & subsequent items in the old section)
+    const oldSecId = target.sectionId;
+    const isHeadingOnly = target.type === 'info_text';
+    const nextQuestions: QuestionDef[] = [];
+    let movedIntoNew = false;
+    for (let i = 0; i < result.questions.length; i++) {
+      const q = result.questions[i];
+      if (i === idx) {
+        movedIntoNew = true;
+        if (isHeadingOnly) continue; // Heading became section title!
+        nextQuestions.push({ ...q, sectionId: newSecId, order: 0 });
+        continue;
+      }
+      if (movedIntoNew && q.sectionId === oldSecId) {
+        nextQuestions.push({ ...q, sectionId: newSecId });
+      } else {
+        nextQuestions.push(q);
+      }
+    }
+    setResult({
+      ...result,
+      sections: reorderedSections.filter((s) => nextQuestions.some((q) => q.sectionId === s.id)),
+      questions: nextQuestions,
+    });
+  };
+
+  const updateSectionTitle = (secId: string, title: string) => {
+    if (!result) return;
+    setResult({
+      ...result,
+      sections: result.sections.map((s) => (s.id === secId ? { ...s, title } : s)),
+    });
+  };
+
   const handleSave = async () => {
     if (!result) return;
     setSaving(true);
@@ -408,9 +458,18 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                 {result.sections.map((sec) => {
                   const secQs = result.questions.filter((q) => q.sectionId === sec.id);
                   return (
-                    <div key={sec.id} className="space-y-1.5">
-                      <div className="text-xs font-bold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded">
-                        {sec.title}
+                    <div key={sec.id} className="rounded-lg border border-slate-300 dark:border-slate-700 p-2 space-y-1.5 bg-slate-50/40 dark:bg-slate-900/20">
+                      <div className="flex items-center justify-between gap-2 bg-slate-200/80 dark:bg-slate-800 px-2 py-1 rounded">
+                        <input
+                          type="text"
+                          className="w-full bg-transparent text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:underline"
+                          value={sec.title}
+                          onChange={(e) => updateSectionTitle(sec.id, e.target.value)}
+                          title="Edit section title"
+                        />
+                        <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 whitespace-nowrap">
+                          {secQs.length} items
+                        </span>
                       </div>
                       {secQs.map((q) => {
                         const globalIdx = result.questions.findIndex((x) => x.id === q.id);
@@ -431,14 +490,24 @@ export const DocumentImportModal: React.FC<DocumentImportModalProps> = ({
                               onChange={(e) => updateQuestion(q.id, { label: e.target.value })}
                             />
                             {globalIdx > 0 && (
-                              <button
-                                type="button"
-                                className="ka-btn-secondary py-1 px-1.5 text-[10px] shrink-0 whitespace-nowrap"
-                                onClick={() => mergeIntoPreviousAsOption(q.id)}
-                                title="Merge this line into the previous question as an answer option"
-                              >
-                                ↳ Option
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="ka-btn-secondary py-1 px-1.5 text-[10px] shrink-0 whitespace-nowrap"
+                                  onClick={() => splitIntoNewSection(q.id)}
+                                  title="Start a new separate section from this line"
+                                >
+                                  § Section
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ka-btn-secondary py-1 px-1.5 text-[10px] shrink-0 whitespace-nowrap"
+                                  onClick={() => mergeIntoPreviousAsOption(q.id)}
+                                  title="Merge this line into the previous question as an answer option"
+                                >
+                                  ↳ Option
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
