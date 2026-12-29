@@ -133,7 +133,7 @@ export const TrashView: React.FC = () => {
       <div className="ka-card p-4 bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 flex items-start gap-3">
         <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
-          <strong className="font-semibold">Data Protection Active:</strong> Items inside Trash retain all linked survey responses, attachments, geographical units, sampling plans, and version histories until you explicitly choose <strong>Permanent Delete</strong> and re-type the exact name.
+          <strong className="font-semibold">Data Protection Active:</strong> Items inside Trash retain all linked survey responses, attachments, geographical units, sampling plans, and version histories until you explicitly confirm <strong>Permanent Delete</strong>.
         </div>
       </div>
 
