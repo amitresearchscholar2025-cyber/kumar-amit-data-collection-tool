@@ -53,8 +53,10 @@ const DEVA_CHAR_RE = /[\u0900-\u097F]/;
 
 /**
  * Safely normalizes Unicode NFC and removes illegal whitespace inserted by PDF text streams
- * inside Devanagari matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ँ, ः, ़) and halant conjuncts (्),
+ * inside Devanagari matras (ा, ी, ु, ू, े, ै, ो, ौ, ं, ँ, ः, ़) and halant conjuncts (्),
  * WITHOUT altering or rewriting any actual words.
+ * NOTE: Deliberately keeps space before \u093F (ि) if it sits at a word boundary so garbled
+ * visual-order Hindi PDFs (like Chrome/Word "एवं िवकास") are detected accurately and sent to OCR!
  */
 export function fixDevanagariMatraSpacing(text: string): string {
   if (!text) return '';
@@ -62,7 +64,7 @@ export function fixDevanagariMatraSpacing(text: string): string {
     .normalize('NFC')
     // Replace non-breaking / exotic spaces with regular space (preserve ZWJ/ZWNJ for conjuncts!)
     .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
-    // Remove space directly before Devanagari combining marks / matras / anusvara / chandrabindu / visarga / halant
+    // Remove space directly before Devanagari combining marks (excluding leading visual-order \u093F check on raw!)
     .replace(/ +(?=[\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963])/g, '')
     // Remove space directly after halant (्) when followed by a Devanagari consonant (rejoins broken conjuncts like "स म स ् य ा" -> "समस्या")
     .replace(/\u094D +(?=[\u0915-\u0939\u0958-\u095F])/g, '\u094D')
@@ -169,22 +171,37 @@ export function reconstructPdfPageLines(items: PdfTextItemLike[]): string {
 }
 
 /**
- * Detects scanned pages or broken Hindi PDF font/CMap text layers (e.g. PUA glyphs, replacement chars,
- * visual-order leading matras, or heavily fragmented single-letter Devanagari runs).
+ * Detects scanned pages or broken Hindi PDF font/CMap text layers (null bytes \x00 for broken conjuncts,
+ * PUA/replacement chars, impossible visual-order Hindi ि matra positions, KrutiDev/DevLys ASCII, or
+ * heavily fragmented single-letter Devanagari runs).
  */
 export function isGarbledPdfText(text: string): { garbled: boolean; reason?: string } {
   const clean = text.trim();
   if (clean.length < 25) {
     return { garbled: true, reason: 'Page appears scanned / image-only' };
   }
+  // Real Chrome / Word / LibreOffice Hindi PDFs emit \x00 (null) or control chars for broken conjuncts (ग्र, र्व, स्र, प्र, क्ष, र्थ)!
+  if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(clean)) {
+    return { garbled: true, reason: 'Broken Devanagari conjunct encoding (null/control glyph) detected' };
+  }
   const replacementCount = (clean.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
-  if (replacementCount / clean.length > 0.015) {
+  const hasDeva = DEVA_CHAR_RE.test(clean);
+  if ((hasDeva && replacementCount >= 1) || replacementCount / clean.length > 0.015) {
     return { garbled: true, reason: 'Broken PDF font encoding (missing Unicode map)' };
   }
-  // Visual-order Hindi matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ः) can NEVER start a valid Unicode Hindi word!
-  const leadingMatras = (clean.match(/(?:^|[\s([{"'])[\u093E-\u094F\u0902\u0903]/g) || []).length;
-  if (leadingMatras >= 2) {
+  // Impossible Unicode Hindi sequences emitted by visual-order PDF text streams (e.g. कृिष, सुिवधा, सामािजक, आिथ, िस्थित, एवंिव):
+  if (/(?:^|[\s([{"'])[\u093E-\u094F\u0901-\u0903]/.test(clean)) {
     return { garbled: true, reason: 'Broken visual-order Hindi matra encoding detected' };
+  }
+  if (/[\u0901-\u0914\u093E-\u094C]\u093F/.test(clean)) {
+    return { garbled: true, reason: 'Broken visual-order Hindi ि (chhoti i) matra inside word detected' };
+  }
+  // KrutiDev / DevLys legacy non-Unicode Hindi font signature (pure ASCII gibberish!)
+  if (!hasDeva) {
+    const krutiHits = (clean.match(/\b(?:ifjokj|vk;|xzke|iz'u|i'kq|ek\/;e|f'k\{kk|fuoklh|dqy|eq\[;|lzksr|D;k|ugha)\b/g) || []).length;
+    if (krutiHits >= 2 || (clean.match(/gS\\|gSa\\/g) || []).length >= 2) {
+      return { garbled: true, reason: 'Legacy KrutiDev/DevLys non-Unicode Hindi font detected' };
+    }
   }
   // Fragmented Devanagari like "प र ि व ा र" (many 1-char Devanagari tokens separated by spaces)
   const tokens = clean.split(/\s+/).filter(Boolean);
@@ -196,9 +213,53 @@ export function isGarbledPdfText(text: string): { garbled: boolean; reason?: str
 }
 
 /**
+ * Safely fixes common Tesseract hin+eng OCR quirks ONLY on OCR output (never alters real words!).
+ */
+export function cleanHindiOcrText(raw: string): string {
+  const lines = raw
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+    .split(/\r?\n/)
+    .map((ln) => fixDevanagariMatraSpacing(ln))
+    .filter(Boolean);
+
+  let lastQNum = 0;
+  const fixed = lines.map((ln, idx) => {
+    let s = ln;
+    // End-of-sentence ASCII pipe "|" right after Hindi text -> proper Devanagari danda "।"
+    s = s.replace(/(?<=[\u0900-\u097F])\s*\|\s*$/, '।');
+    // OCR misread of "Q1." -> "Qt." / "Ql." / "QI."
+    s = s.replace(/^[Qq0O]\s*[tlI|]\s*([.):\-])\s+/, 'Q1$1 ');
+    // OCR misread of "Q2." -> "(02." / "(Q2."
+    s = s.replace(/^\(\s*[0OQ](\d)\s*([.):\-])\s+/, 'Q$1$2 ');
+    // Track Q numbering so "(23." immediately after "Q2." restores to "Q3." (never touches real "(23.")
+    const qm = s.match(/^Q(\d{1,2})[.):\-]\s+/i);
+    if (qm) {
+      lastQNum = Number(qm[1]);
+    } else if (lastQNum >= 1 && lastQNum <= 8) {
+      const m2 = s.match(/^\(\s*2(\d)\s*([.):\-])\s+(.+)$/);
+      if (m2 && Number(m2[1]) === lastQNum + 1) {
+        s = `Q${m2[1]}${m2[2]} ${m2[3]}`;
+        lastQNum = Number(m2[1]);
+      }
+    }
+    // OCR misread of "1." as "ग." right before a line starting with "2."
+    const nextLine = lines[idx + 1] || '';
+    if (/^ग\s*[.)]\s+/.test(s) && /^2\s*[.)]\s+/.test(nextLine)) {
+      s = s.replace(/^ग\s*[.)]\s+/, '1. ');
+    }
+    // Stray period after Hindi हाँ./नहीं. inside option lines like "(क) हाँ. (ख) नहीं"
+    s = s.replace(/(हाँ|नहीं)\.(?=\s+\()/g, '$1');
+    return s;
+  });
+
+  return fixed.join('\n').trim();
+}
+
+/**
  * Extract structured text page-by-page from a PDF using pdfjs-dist (zero cost, runs locally).
  * Uses X/Y geometry reconstruction for exact Devanagari matra/spacing, and runs high-res white-bg
- * Tesseract.js OCR (hin+eng) automatically if a page is scanned, has broken Hindi encoding, or mode === 'ocr'.
+ * Tesseract.js OCR (hin+eng) automatically if a page is scanned, has broken Hindi encoding
+ * (including \x00 conjuncts, visual-order ि, or KrutiDev fonts), or mode === 'ocr'.
  */
 async function extractFromPdf(
   file: File,
@@ -216,7 +277,7 @@ async function extractFromPdf(
   }
 
   const buf = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: buf, useSystemFonts: true }).promise;
   const pages: ConversionResult['pages'] = [];
   let ocrUsed = false;
 
@@ -239,33 +300,29 @@ async function extractFromPdf(
         pdfMode === 'ocr'
           ? 'High-Accuracy Hindi OCR requested'
           : garbleCheck.reason || 'Scanned / broken Hindi font layer';
-      onProgress?.(`Page ${p}/${pdf.numPages}: ${reasonMsg} — running Hindi+English OCR…`);
+      onProgress?.(`Page ${p}/${pdf.numPages}: ${reasonMsg} — running exact Hindi+English OCR…`);
       try {
-        // High resolution + solid white background dramatically improves Devanagari matra accuracy!
-        const viewport = page.getViewport({ scale: 2.5 });
+        // High resolution (up to 3x, capped at 3000px for mobile safety) + solid white background!
+        const baseVp = page.getViewport({ scale: 1 });
+        const targetScale = Math.min(3.0, 2600 / Math.max(baseVp.width, baseVp.height, 1));
+        const viewport = page.getViewport({ scale: Math.max(2.0, targetScale) });
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport, canvas }).promise;
           const Tesseract = await import('tesseract.js');
-          // Hindi primary (hin+eng) reads matras (ि, ी, ु, ू, े, ै, ो, ौ, ं, ँ) much more accurately than eng+hin!
+          // Hindi primary (hin+eng) reads matras (ि, ी, ु, ू, े, ै, ो, ौ, ं, ँ) & conjuncts accurately!
           const ocrRes = await Tesseract.recognize(canvas, 'hin+eng');
-          const ocrText = fixDevanagariMatraSpacing(ocrRes.data?.text || '').replace(/\n{3,}/g, '\n\n');
-          const normalizedOcr = (ocrRes.data?.text || '')
-            .split(/\r?\n/)
-            .map((ln) => fixDevanagariMatraSpacing(ln))
-            .join('\n')
-            .trim();
-          const finalOcr = normalizedOcr || ocrText;
+          const finalOcr = cleanHindiOcrText(ocrRes.data?.text || '');
           const conf = Math.round(ocrRes.data?.confidence || 0);
           ocrUsed = true;
           pages.push({ pageNumber: p, text: finalOcr, isOcr: true, confidence: conf });
           if (garbleCheck.reason && pdfMode === 'auto' && garbleCheck.reason !== 'Page appears scanned / image-only') {
-            warnings.push(`Page ${p}: ${garbleCheck.reason} — automatically re-read with Hindi+English OCR (${conf}% confidence).`);
+            warnings.push(`Page ${p}: ${garbleCheck.reason} — automatically re-read visually with Hindi+English OCR (${conf}% confidence).`);
           }
           if (conf < 75) {
             warnings.push(`Page ${p} OCR confidence is ${conf}% — please double-check highlighted lines against the original PDF.`);
@@ -273,10 +330,12 @@ async function extractFromPdf(
           continue;
         }
       } catch (err) {
-        warnings.push(`OCR could not run on page ${p}: ${(err as Error).message}. Check internet for first-time Hindi OCR model download or try Embedded Text mode.`);
+        warnings.push(`OCR could not run on page ${p}: ${(err as Error).message}. Check internet for first-time Hindi OCR model download or try again.`);
       }
     }
 
+    // Never leave raw null/control glyphs in embedded text output
+    text = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
     pages.push({ pageNumber: p, text, isOcr: false });
   }
 

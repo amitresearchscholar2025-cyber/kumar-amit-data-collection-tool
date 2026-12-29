@@ -805,13 +805,34 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(reconstructPdfPageLines(items)).toBe('परिवार की आय\nक्या है?');
   });
 
-  it('auto-detects scanned, broken-font, visual-order matra, and fragmented Hindi PDFs for OCR fallback', async () => {
+  it('auto-detects scanned, broken-font, null-byte conjunct, visual-order matra, KrutiDev, and fragmented Hindi PDFs for OCR fallback', async () => {
     const { isGarbledPdfText } = await import('../lib/documentConverter');
     expect(isGarbledPdfText('short').garbled).toBe(true);
+    expect(isGarbledPdfText('सीतापुर ग\x00ामीण पशुपालन एवं िवकास सव\x00क्षण').garbled).toBe(true);
     expect(isGarbledPdfText('Q1. \uFFFD\uFFFD\uFFFD \uE012\uE013 broken font output line here').garbled).toBe(true);
     expect(isGarbledPdfText('िपरवार का मुख्य िकसान व्यवसाय है और आय').garbled).toBe(true);
+    expect(isGarbledPdfText('1. कृिष और सुिवधाएँ एवं सामािजक आिथक विकास').garbled).toBe(true);
+    expect(isGarbledPdfText("iz'u 1- ifjokj dh vk; dk eq[; lzksr D;k gS\\").garbled).toBe(true);
     expect(isGarbledPdfText('प र ि व ा र क ी म ु ख ् य आ य क ् य ा ह ै').garbled).toBe(true);
     expect(isGarbledPdfText('1. परिवार की आय का मुख्य स्रोत क्या है? कृपया सही विकल्प चुनें।').garbled).toBe(false);
+  });
+
+  it('cleans common Tesseract hin+eng OCR quirks without altering real Hindi words', async () => {
+    const { cleanHindiOcrText } = await import('../lib/documentConverter');
+    const raw = [
+      'Qt. परिवार की आय का मुख्य स्रोत क्या है?',
+      'ग. कृषि',
+      '2. पशुपालन',
+      '(02. क्या आपके परिवार के पास पशुधन उपलब्ध है?',
+      '(क) हाँ. (ख) नहीं',
+      '(23. प्रतिदिन कुल दुग्ध उत्पादन बताइए |',
+    ].join('\n');
+    const cleaned = cleanHindiOcrText(raw);
+    expect(cleaned).toContain('Q1. परिवार की आय का मुख्य स्रोत क्या है?');
+    expect(cleaned).toContain('1. कृषि');
+    expect(cleaned).toContain('Q2. क्या आपके परिवार के पास पशुधन उपलब्ध है?');
+    expect(cleaned).toContain('(क) हाँ (ख) नहीं');
+    expect(cleaned).toContain('Q3. प्रतिदिन कुल दुग्ध उत्पादन बताइए।');
   });
 });
 
