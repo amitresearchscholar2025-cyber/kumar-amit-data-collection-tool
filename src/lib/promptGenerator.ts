@@ -20,7 +20,8 @@ export interface GeneratedQuestionnaireDraft {
   questions: QuestionDef[];
   detectedTopics: string[];
   notes: string[];
-  modeUsed: 'prompt_parser' | 'gemini_ai';
+  modeUsed: 'prompt_parser' | 'gemini_ai' | 'ai_provider' | 'ai_bridge';
+  providerLabel?: string;
 }
 
 const opts = (arr: Array<[string, string, string?]>): QuestionOption[] =>

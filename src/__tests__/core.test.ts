@@ -623,3 +623,71 @@ describe('Bug Fixes: Multiple Choice Toggle, Single Choice Deselect & Cloud Pair
   });
 });
 
+describe('Multi-Provider AI & Free ChatGPT/Gemini Bridge', () => {
+  it('builds a strict zero-boilerplate bridge prompt for ChatGPT / Gemini / Claude', async () => {
+    const { buildExternalAiBridgePrompt, AI_PROVIDER_PRESETS } = await import('../lib/aiQuestionnaire');
+    expect(Object.keys(AI_PROVIDER_PRESETS)).toEqual(['gemini', 'groq', 'openai', 'openrouter', 'custom']);
+    const p = buildExternalAiBridgePrompt('Sitapur dairy survey: cow count, milk yield, vaccine yes/no', false);
+    expect(p).toContain('Sitapur dairy survey: cow count, milk yield, vaccine yes/no');
+    expect(p).toContain('DO NOT add unrequested boilerplate');
+    expect(p).toContain('ONLY valid JSON');
+  });
+
+  it('parses fenced ChatGPT/Gemini JSON with prose, string options, type aliases, repeating groups, and conditional logic', async () => {
+    const { parseAiQuestionnaireOutput } = await import('../lib/aiQuestionnaire');
+    const chatGptReply = `Sure! Here is your exact survey questionnaire:
+\`\`\`json
+{
+  "title": "Sitapur Dairy Field Survey",
+  "titleHi": "सीतापुर डेयरी क्षेत्र सर्वेक्षण",
+  "category": "Livestock Geography",
+  "sections": [
+    {
+      "title": "1. Dairy Questions",
+      "questions": [
+        {"label": "Do you own livestock?", "labelHi": "क्या आपके पास पशुधन है?", "variableName": "owns_livestock", "type": "boolean", "required": true},
+        {"label": "Primary Animal", "variableName": "primary_animal", "type": "radio", "options": ["Cow", "Buffalo", "Goat"], "condition": {"sourceVariable": "owns_livestock", "operator": "equals", "value": "Yes"}},
+        {"label": "Daily Milk Yield", "variableName": "milk_yield", "type": "number", "unit": "Liters/day", "condition": {"sourceVariable": "non_existent_var", "operator": "equals", "value": "Yes"}},
+        {"label": "Livestock Details", "variableName": "livestock_tbl", "type": "livestock_records"},
+        {"label": "Livestock Details Copy", "variableName": "livestock_tbl", "type": "checkbox", "options": ["Vaccination", "Insurance"]}
+      ]
+    }
+  ]
+}
+\`\`\`
+Let me know if you want changes!`;
+
+    const draft = parseAiQuestionnaireOutput(chatGptReply, 'Sitapur dairy', {
+      modeUsed: 'ai_bridge',
+      providerLabel: 'ChatGPT / Gemini Bridge',
+    });
+    expect(draft.title).toBe('Sitapur Dairy Field Survey');
+    expect(draft.questions.length).toBe(5);
+    expect(draft.questions[0].type).toBe('yes_no');
+    expect(draft.questions[0].options?.length).toBe(2);
+    expect(draft.questions[1].type).toBe('single_choice');
+    expect(draft.questions[1].options?.map((o) => o.label)).toEqual(['Cow', 'Buffalo', 'Goat']);
+    expect(draft.questions[1].condition?.rules[0].sourceVariable).toBe('owns_livestock');
+    expect(draft.questions[2].type).toBe('decimal');
+    expect(draft.questions[2].condition).toBeUndefined(); // invalid ref dropped safely!
+    expect(draft.questions[3].repeatGroupKey).toBe('Livestock_Records');
+    expect(draft.questions[3].repeatFields?.length).toBeGreaterThan(0);
+    expect(draft.questions[4].type).toBe('multiple_choice');
+    expect(draft.questions[4].variableName).toBe('livestock_tbl_2'); // deduped!
+  });
+
+  it('gracefully falls back to plain-text parsing when user pastes non-JSON ChatGPT text in Bridge mode', async () => {
+    const { parseAiQuestionnaireOutput } = await import('../lib/aiQuestionnaire');
+    const plain = `Varanasi Survey\n1. Village Name\n2. Daily Income (INR)\n3. Do you have tap water?`;
+    const draft = parseAiQuestionnaireOutput(plain, '', {
+      modeUsed: 'ai_bridge',
+      providerLabel: 'ChatGPT / Gemini Bridge',
+      allowPlainTextFallback: true,
+    });
+    expect(draft.questions.length).toBe(3);
+    expect(draft.questions[1].type).toBe('currency');
+    expect(draft.questions[2].type).toBe('yes_no');
+  });
+});
+
+

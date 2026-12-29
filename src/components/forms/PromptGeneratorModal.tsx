@@ -1,28 +1,43 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   Check,
-  ChevronDown,
-  ChevronUp,
+  CheckCircle2,
+  ClipboardCopy,
   Edit3,
+  ExternalLink,
   KeyRound,
   Loader2,
+  PlugZap,
   Plus,
   Sparkles,
   Trash2,
+  WifiOff,
 } from 'lucide-react';
 import {
   generateQuestionnaireFromPrompt,
-  generateQuestionnaireWithGemini,
   type GeneratedQuestionnaireDraft,
 } from '../../lib/promptGenerator';
+import {
+  AI_PROVIDER_PRESETS,
+  buildExternalAiBridgePrompt,
+  generateQuestionnaireWithAi,
+  getActiveApiKey,
+  loadAiConfig,
+  parseAiQuestionnaireOutput,
+  saveAiConfig,
+  testAiProviderConnection,
+  type AiConfig,
+  type AiProviderId,
+} from '../../lib/aiQuestionnaire';
 import type { QuestionDef, QuestionType } from '../../types';
 import { generateId } from '../../lib/security';
 import { slugifyVariableName } from '../../lib/logic';
 import { QUESTION_TYPE_CATALOG } from '../../data/presets';
 import { Modal } from '../ui/Common';
 
-const GEMINI_KEY_STORAGE = 'kumaramit_gemini_api_key';
+type GeneratorTab = 'bridge' | 'direct_ai' | 'offline';
 
 const EXAMPLE_PROMPT_HI =
   'मुझे सीतापुर जिले में ग्रामीण पशुपालन एवं ग्रामीण विकास के अध्ययन के लिए एक वैज्ञानिक प्रश्नावली तैयार करनी है। इसमें परिवार की सामाजिक-आर्थिक स्थिति, गाय, भैंस, बकरी, पशुओं की संख्या, दुग्ध उत्पादन, पशुपालन से आय, पशु चिकित्सा सुविधाएँ, सरकारी योजनाएँ और ग्रामीण आजीविका से संबंधित प्रश्न शामिल हों।';
@@ -32,6 +47,8 @@ const EXAMPLE_PROMPT_URBAN =
 
 const EXAMPLE_PROMPT_SHORT_HGL =
   'Sirf 5 sawal: gaon ka naam, kisan ki umar, fasal ka naam, kya aapke paas tractor hai, varshik aay';
+
+const PROVIDER_ORDER: AiProviderId[] = ['gemini', 'groq', 'openai', 'openrouter', 'custom'];
 
 interface PromptGeneratorModalProps {
   open: boolean;
@@ -44,60 +61,159 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
   onClose,
   onSaveDraft,
 }) => {
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
+  const [tab, setTab] = useState<GeneratorTab>(() => {
+    const initial = loadAiConfig();
+    return getActiveApiKey(initial) ? 'direct_ai' : 'bridge';
+  });
   const [prompt, setPrompt] = useState('');
+  const [aiReplyPaste, setAiReplyPaste] = useState('');
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [draft, setDraft] = useState<GeneratedQuestionnaireDraft | null>(null);
   const [includeStandardMeta, setIncludeStandardMeta] = useState(false);
-  const [showAiOptions, setShowAiOptions] = useState(false);
-  const [geminiApiKey, setGeminiApiKey] = useState(() => {
-    try {
-      return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-    } catch {
-      return '';
-    }
-  });
   const [generating, setGenerating] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const activePreset = AI_PROVIDER_PRESETS[aiConfig.provider];
+  const activeKey = getActiveApiKey(aiConfig);
+
+  const bridgePromptText = useMemo(
+    () => (prompt.trim() ? buildExternalAiBridgePrompt(prompt, includeStandardMeta) : ''),
+    [prompt, includeStandardMeta]
+  );
+
+  const updateAiConfig = (next: AiConfig) => {
+    setAiConfig(next);
+    saveAiConfig(next);
+    setTestResult(null);
+    setErrorMsg(null);
+  };
+
+  const handleProviderSelect = (provider: AiProviderId) => {
+    updateAiConfig({ ...aiConfig, provider });
+  };
+
+  const handleKeyChange = (val: string) => {
+    updateAiConfig({
+      ...aiConfig,
+      keys: { ...aiConfig.keys, [aiConfig.provider]: val },
+    });
+  };
+
+  const handleModelChange = (val: string) => {
+    updateAiConfig({
+      ...aiConfig,
+      models: { ...aiConfig.models, [aiConfig.provider]: val },
+    });
+  };
 
   const handlePromptChange = (val: string) => {
     setPrompt(val);
     if (draft) setDraft(null);
     if (warning) setWarning(null);
+    if (errorMsg) setErrorMsg(null);
+    if (copiedPrompt) setCopiedPrompt(false);
   };
 
-  const persistGeminiKey = (val: string) => {
-    setGeminiApiKey(val);
+  const handleCopyBridgePrompt = async () => {
+    if (!bridgePromptText) {
+      setErrorMsg('Pehle apni questionnaire requirement upar likhein.');
+      return;
+    }
+    setErrorMsg(null);
     try {
-      if (val.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, val.trim());
-      else localStorage.removeItem(GEMINI_KEY_STORAGE);
+      await navigator.clipboard.writeText(bridgePromptText);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 3500);
     } catch {
-      // ignore storage quota errors
+      // Fallback for restricted WebViews
+      const ta = document.createElement('textarea');
+      ta.value = bridgePromptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 3500);
     }
   };
 
-  const handleGenerate = async () => {
+  const handleTestConnection = async () => {
+    setTestingKey(true);
+    setTestResult(null);
+    setErrorMsg(null);
+    try {
+      const res = await testAiProviderConnection(aiConfig);
+      setTestResult(res);
+    } finally {
+      setTestingKey(false);
+    }
+  };
+
+  const handleGenerateDirectAi = async () => {
     const clean = prompt.trim();
     if (!clean) return;
+    setErrorMsg(null);
     setWarning(null);
     setGenerating(true);
     try {
-      const key = geminiApiKey.trim();
-      if (key) {
-        try {
-          const aiDraft = await generateQuestionnaireWithGemini(clean, key);
-          setDraft(aiDraft);
-          return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Gemini request failed';
-          setWarning(`Optional Gemini AI unavailable (${msg}). Built strictly from your prompt using the free offline parser instead.`);
-        }
-      }
-      const result = generateQuestionnaireFromPrompt(clean, { includeStandardMeta });
-      setDraft(result);
+      const aiDraft = await generateQuestionnaireWithAi(clean, aiConfig, {
+        includeStandardMeta,
+      });
+      setDraft(aiDraft);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI request failed.';
+      setErrorMsg(msg);
     } finally {
       setGenerating(false);
     }
   };
+
+  const handleImportBridgeReply = () => {
+    const reply = aiReplyPaste.trim();
+    if (!reply) {
+      setErrorMsg('Pehle ChatGPT / Gemini ka jawab neeche box mein paste karein.');
+      return;
+    }
+    setErrorMsg(null);
+    setWarning(null);
+    try {
+      const imported = parseAiQuestionnaireOutput(reply, prompt || reply, {
+        modeUsed: 'ai_bridge',
+        providerLabel: 'ChatGPT / Gemini Bridge',
+        allowPlainTextFallback: true,
+        includeStandardMeta,
+      });
+      setDraft(imported);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Paste kiye gaye text ko parse nahi kar paaye.');
+    }
+  };
+
+  const handleGenerateOffline = () => {
+    const clean = prompt.trim();
+    if (!clean) return;
+    setErrorMsg(null);
+    setWarning(null);
+    const result = generateQuestionnaireFromPrompt(clean, { includeStandardMeta });
+    setDraft(result);
+  };
+
+  const handlePrimaryAction = () => {
+    if (tab === 'direct_ai') void handleGenerateDirectAi();
+    else if (tab === 'bridge') handleImportBridgeReply();
+    else handleGenerateOffline();
+  };
+
+  const primaryDisabled =
+    generating ||
+    (tab === 'direct_ai' && !prompt.trim()) ||
+    (tab === 'bridge' && !aiReplyPaste.trim()) ||
+    (tab === 'offline' && !prompt.trim());
 
   const updateQuestion = (qId: string, patch: Partial<QuestionDef>) => {
     if (!draft) return;
@@ -147,8 +263,10 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
     try {
       await onSaveDraft(draft);
       setPrompt('');
+      setAiReplyPaste('');
       setDraft(null);
       setWarning(null);
+      setErrorMsg(null);
       onClose();
     } finally {
       setSaving(false);
@@ -158,21 +276,22 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
   const handleReset = () => {
     setDraft(null);
     setWarning(null);
+    setErrorMsg(null);
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Create Questionnaire Using Prompt"
-      subtitle="Builds ONLY what you write in your prompt (Hindi, English, or Hinglish). Always previews first and saves ONLY as a Draft."
+      title="Create Questionnaire Using AI / Prompt"
+      subtitle="Connect ChatGPT, Google Gemini, Groq, OpenRouter — OR use the 100% Free Copy-Paste Bridge (no API key needed!). Always saves ONLY as a Draft."
       size="xl"
       footer={
         draft ? (
           <>
             <button type="button" className="ka-btn-secondary" onClick={handleReset}>
               <Edit3 className="w-4 h-4" />
-              Edit Prompt
+              Back to Prompt
             </button>
             <button type="button" className="ka-btn-secondary" onClick={onClose}>
               Cancel
@@ -192,14 +311,34 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
             <button type="button" className="ka-btn-secondary" onClick={onClose}>
               Cancel
             </button>
+            {tab === 'direct_ai' && !activeKey && aiConfig.provider !== 'custom' ? (
+              <button
+                type="button"
+                className="ka-btn-secondary"
+                onClick={() => setTab('bridge')}
+              >
+                <ClipboardCopy className="w-4 h-4" />
+                Use Free Bridge (No Key)
+              </button>
+            ) : null}
             <button
               type="button"
-              disabled={!prompt.trim() || generating}
-              onClick={handleGenerate}
+              disabled={primaryDisabled}
+              onClick={handlePrimaryAction}
               className="ka-btn-primary"
             >
-              {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              {generating ? 'Generating…' : 'Generate Preview'}
+              {generating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              {generating
+                ? `Generating via ${activePreset.shortName}…`
+                : tab === 'direct_ai'
+                  ? `Generate Exact Form (${activePreset.shortName})`
+                  : tab === 'bridge'
+                    ? 'Import Exact Questionnaire'
+                    : 'Generate Offline Preview'}
             </button>
           </>
         )
@@ -207,17 +346,229 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
     >
       {!draft ? (
         <div className="space-y-4">
+          {/* Mode Tabs */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('bridge');
+                setErrorMsg(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition ${
+                tab === 'bridge'
+                  ? 'bg-white dark:bg-slate-900 text-brand-700 dark:text-brand-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <ClipboardCopy className="w-3.5 h-3.5" />
+              Free ChatGPT / Gemini Bridge
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('direct_ai');
+                setErrorMsg(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition ${
+                tab === 'direct_ai'
+                  ? 'bg-white dark:bg-slate-900 text-brand-700 dark:text-brand-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              Direct AI (API Key)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('offline');
+                setErrorMsg(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition ${
+                tab === 'offline'
+                  ? 'bg-white dark:bg-slate-900 text-brand-700 dark:text-brand-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <WifiOff className="w-3.5 h-3.5" />
+              Offline Parser
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-3 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div>{errorMsg}</div>
+                {tab === 'direct_ai' && (
+                  <button
+                    type="button"
+                    className="underline font-semibold"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setTab('bridge');
+                    }}
+                  >
+                    Switch to Free ChatGPT / Gemini Copy-Paste Bridge →
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Direct AI Provider Connection Panel */}
+          {tab === 'direct_ai' && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_ORDER.map((id) => {
+                  const p = AI_PROVIDER_PRESETS[id];
+                  const hasKey = Boolean((aiConfig.keys[id] || '').trim());
+                  const selected = aiConfig.provider === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => handleProviderSelect(id)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition ${
+                        selected
+                          ? 'bg-brand-600 text-white border-brand-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-brand-400'
+                      }`}
+                    >
+                      <span>{p.shortName}</span>
+                      <span
+                        className={`text-[9.5px] px-1.5 py-0.5 rounded font-semibold ${
+                          selected
+                            ? 'bg-white/20 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {hasKey ? 'KEY SET' : p.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="text-[11.5px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                <span>{activePreset.helperText}</span>
+                {activePreset.keyUrl && (
+                  <a
+                    href={activePreset.keyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-brand-700 dark:text-brand-400 font-semibold underline shrink-0"
+                  >
+                    Get {activePreset.shortName} Key
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
+              {aiConfig.provider === 'custom' && (
+                <div>
+                  <label className="ka-label text-[11px]">Base URL (OpenAI-compatible)</label>
+                  <input
+                    type="text"
+                    className="ka-input py-1.5 text-xs"
+                    value={aiConfig.customBaseUrl}
+                    onChange={(e) => updateAiConfig({ ...aiConfig, customBaseUrl: e.target.value })}
+                    placeholder="https://api.deepseek.com/v1"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div className="md:col-span-2">
+                  <label className="ka-label text-[11px] flex items-center gap-1">
+                    <KeyRound className="w-3 h-3 text-brand-600" />
+                    {activePreset.shortName} API Key (Stored ONLY in your browser)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="password"
+                      className="ka-input py-1.5 text-xs flex-1"
+                      value={aiConfig.keys[aiConfig.provider] || ''}
+                      onChange={(e) => handleKeyChange(e.target.value)}
+                      placeholder={activePreset.keyPlaceholder}
+                      autoComplete="off"
+                    />
+                    {activeKey && (
+                      <button
+                        type="button"
+                        className="ka-btn-secondary py-1.5 px-2.5 text-xs"
+                        onClick={() => handleKeyChange('')}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="ka-label text-[11px]">Model</label>
+                  <input
+                    type="text"
+                    list={`models-${aiConfig.provider}`}
+                    className="ka-input py-1.5 text-xs"
+                    value={aiConfig.models[aiConfig.provider] ?? activePreset.defaultModel}
+                    onChange={(e) => handleModelChange(e.target.value)}
+                    placeholder={activePreset.defaultModel}
+                  />
+                  <datalist id={`models-${aiConfig.provider}`}>
+                    {activePreset.suggestedModels.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={testingKey || (!activeKey && aiConfig.provider !== 'custom')}
+                  onClick={handleTestConnection}
+                  className="ka-btn-secondary py-1 px-2.5 text-xs"
+                >
+                  {testingKey ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <PlugZap className="w-3.5 h-3.5" />
+                  )}
+                  Test Connection
+                </button>
+                {testResult && (
+                  <span
+                    className={`text-xs font-medium flex items-center gap-1 ${
+                      testResult.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    )}
+                    {testResult.message}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-500">
+                Privacy: Your API key stays strictly inside this device&apos;s local storage — it is never uploaded to our servers or Firestore. Direct AI works automatically with one click once a key is added.
+              </p>
+            </div>
+          )}
+
+          {/* Prompt Textarea (shared across all 3 modes) */}
           <div>
             <label className="ka-label">
-              Write exact questions or topics (comma-separated, numbered list, or sentence)
+              {tab === 'bridge'
+                ? 'Step 1: Describe your exact questionnaire (Hindi, English, or Hinglish)'
+                : 'Describe your exact questionnaire (Hindi, English, or Hinglish)'}
             </label>
             <textarea
-              className="ka-textarea min-h-[140px] text-sm"
+              className="ka-textarea min-h-[115px] text-sm"
               value={prompt}
               onChange={(e) => handlePromptChange(e.target.value)}
-              placeholder={
-                'Example 1: Sirf 5 sawal: gaon ka naam, kisan ki umar, fasal ka naam, kya aapke paas tractor hai, varshik aay\n\nExample 2:\n1. Respondent village name\n2. Daily commute time (minutes)\n3. Primary vehicle (Walk/Bike/Car/Bus)\n4. Noise level in dB'
-              }
+              placeholder="उदाहरण: मुझे सीतापुर जिले में ग्रामीण पशुपालन पर 12 सवालों की प्रश्नावली चाहिए जिसमें गाय, भैंस, बकरी की संख्या, दूध उत्पादन, आय, टीकाकरण (हाँ/नहीं), और सरकारी योजनाएँ शामिल हों..."
               autoFocus
             />
           </div>
@@ -232,90 +583,98 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
             <span>
               <strong>Also add standard Respondent Name / Age / Gender / GPS / Consent fields</strong>
               <span className="block text-[11px] text-slate-500">
-                Leave unchecked to generate strictly ONLY the questions written in your prompt.
+                Unchecked = strictly ONLY the questions written in your prompt.
               </span>
             </span>
           </label>
 
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Try 3 Different Example Prompts:</p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="ka-btn-secondary text-xs py-1.5"
-                onClick={() => handlePromptChange(EXAMPLE_PROMPT_HI)}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Sitapur Livestock (Hindi)
-              </button>
-              <button
-                type="button"
-                className="ka-btn-secondary text-xs py-1.5"
-                onClick={() => handlePromptChange(EXAMPLE_PROMPT_URBAN)}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Urban Traffic & Health (English)
-              </button>
-              <button
-                type="button"
-                className="ka-btn-secondary text-xs py-1.5"
-                onClick={() => handlePromptChange(EXAMPLE_PROMPT_SHORT_HGL)}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Short Exact 5 Questions (Hinglish)
-              </button>
-            </div>
-          </div>
-
-          {/* Optional Gemini Free Tier API Key */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setShowAiOptions((v) => !v)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200"
+              className="ka-btn-secondary text-xs py-1"
+              onClick={() => handlePromptChange(EXAMPLE_PROMPT_HI)}
             >
-              <span className="flex items-center gap-2">
-                <KeyRound className="w-3.5 h-3.5 text-brand-600" />
-                Optional: Free Google Gemini API Key (Not Required)
-                {geminiApiKey.trim() && (
-                  <span className="ka-badge bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px]">
-                    Key Saved Locally
-                  </span>
-                )}
-              </span>
-              {showAiOptions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              <Plus className="w-3 h-3" />
+              Sitapur Livestock (Hindi)
             </button>
-            {showAiOptions && (
-              <div className="p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-400">
-                <p>
-                  By default, the built-in offline parser runs 100% free without any API key or internet. If you want deeper natural-language AI generation, you can optionally paste your own free Google AI Studio (Gemini) API key — it is stored only in this browser&apos;s local storage.
-                </p>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    className="ka-input py-1.5 text-xs flex-1"
-                    value={geminiApiKey}
-                    onChange={(e) => persistGeminiKey(e.target.value)}
-                    placeholder="AIza... (optional)"
-                    autoComplete="off"
-                  />
-                  {geminiApiKey && (
-                    <button
-                      type="button"
-                      className="ka-btn-secondary py-1.5 text-xs"
-                      onClick={() => persistGeminiKey('')}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            <button
+              type="button"
+              className="ka-btn-secondary text-xs py-1"
+              onClick={() => handlePromptChange(EXAMPLE_PROMPT_URBAN)}
+            >
+              <Plus className="w-3 h-3" />
+              Urban Traffic & Health (English)
+            </button>
+            <button
+              type="button"
+              className="ka-btn-secondary text-xs py-1"
+              onClick={() => handlePromptChange(EXAMPLE_PROMPT_SHORT_HGL)}
+            >
+              <Plus className="w-3 h-3" />
+              Short 5 Questions (Hinglish)
+            </button>
           </div>
 
-          <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
-            <strong>Strictly Prompt-Faithful (100% Free & Offline):</strong> No fixed templates or unrelated questions are injected. Tip: You can put options inside brackets like <code>Fuel (LPG/Wood/Solar)</code> or type a numbered list — the generator preserves your exact wording, language, and order.
-          </div>
+          {/* Step 2 & 3 for Zero-Key Free ChatGPT / Gemini Bridge */}
+          {tab === 'bridge' && (
+            <div className="rounded-xl border border-brand-200 dark:border-brand-900 bg-brand-50/50 dark:bg-brand-950/20 p-3.5 space-y-3">
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-brand-900 dark:text-brand-200">
+                  Step 2: Copy Ready AI Prompt &amp; paste in free ChatGPT / Gemini / Claude (0 API key needed!)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!prompt.trim()}
+                    onClick={handleCopyBridgePrompt}
+                    className="ka-btn-primary py-1.5 text-xs"
+                  >
+                    {copiedPrompt ? <Check className="w-3.5 h-3.5" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
+                    {copiedPrompt ? 'Copied! Paste in ChatGPT / Gemini' : 'Copy Ready AI Prompt'}
+                  </button>
+                  <a
+                    href="https://chatgpt.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ka-btn-secondary py-1.5 text-xs"
+                  >
+                    Open ChatGPT
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <a
+                    href="https://gemini.google.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ka-btn-secondary py-1.5 text-xs"
+                  >
+                    Open Gemini
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="ka-label text-xs text-brand-900 dark:text-brand-200">
+                  Step 3: Paste ChatGPT / Gemini&apos;s JSON reply (or plain questions) below
+                </label>
+                <textarea
+                  className="ka-textarea min-h-[115px] text-xs font-mono"
+                  value={aiReplyPaste}
+                  onChange={(e) => {
+                    setAiReplyPaste(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder={'Paste the JSON output from ChatGPT / Gemini / Claude here…\n{\n  "title": "...",\n  "sections": [ ... ]\n}'}
+                />
+              </div>
+            </div>
+          )}
+
+          {tab === 'offline' && (
+            <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 p-3 text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+              <strong>100% Offline &amp; Free Parser:</strong> Internet ya API key ke bina chalta hai. Behtar exact result ke liye comma-separated ya numbered list (<code>1. ...</code>) aur bracket mein options (<code>Crop (Wheat/Rice)</code>) likhein. Complex AI reasoning ke liye upar <strong>Free ChatGPT / Gemini Bridge</strong> ya <strong>Direct AI</strong> tab use karein.
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -352,12 +711,19 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
               </span>
               <span
                 className={`ka-badge ${
-                  draft.modeUsed === 'gemini_ai'
-                    ? 'bg-purple-50 text-purple-800 dark:bg-purple-950/50 dark:text-purple-300'
-                    : 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  draft.modeUsed === 'prompt_parser'
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    : 'bg-purple-50 text-purple-800 dark:bg-purple-950/50 dark:text-purple-300'
                 }`}
               >
-                {draft.modeUsed === 'gemini_ai' ? 'Gemini AI' : 'Prompt-Faithful Parser'}
+                {draft.providerLabel ||
+                  (draft.modeUsed === 'gemini_ai'
+                    ? 'Gemini AI'
+                    : draft.modeUsed === 'ai_bridge'
+                      ? 'ChatGPT / Gemini Bridge'
+                      : draft.modeUsed === 'ai_provider'
+                        ? 'Direct AI'
+                        : 'Offline Prompt Parser')}
               </span>
               {draft.studyAreaDetected && (
                 <span className="ka-badge bg-sky-50 text-sky-700">
@@ -438,7 +804,10 @@ export const PromptGeneratorModal: React.FC<PromptGeneratorModalProps> = ({
                               </span>
                             )}
                             {q.options && q.options.length > 0 && (
-                              <span className="truncate max-w-xs" title={q.options.map((o) => o.label).join(', ')}>
+                              <span
+                                className="truncate max-w-xs"
+                                title={q.options.map((o) => o.label).join(', ')}
+                              >
                                 {q.options.length} options: {q.options.map((o) => o.label).join(', ')}
                               </span>
                             )}
