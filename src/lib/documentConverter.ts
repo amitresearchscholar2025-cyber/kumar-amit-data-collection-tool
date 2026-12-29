@@ -38,13 +38,172 @@ function readAsDataUrl(file: File): Promise<string | undefined> {
   });
 }
 
+export type PdfReadMode = 'auto' | 'ocr' | 'text';
+
+export interface PdfTextItemLike {
+  str?: string;
+  transform?: number[];
+  width?: number;
+  height?: number;
+  hasEOL?: boolean;
+}
+
+const DEVA_COMBINING_START_RE = /^[\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\u200C\u200D]/;
+const DEVA_CHAR_RE = /[\u0900-\u097F]/;
+
+/**
+ * Safely normalizes Unicode NFC and removes illegal whitespace inserted by PDF text streams
+ * inside Devanagari matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ँ, ः, ़) and halant conjuncts (्),
+ * WITHOUT altering or rewriting any actual words.
+ */
+export function fixDevanagariMatraSpacing(text: string): string {
+  if (!text) return '';
+  return text
+    .normalize('NFC')
+    // Replace non-breaking / exotic spaces with regular space (preserve ZWJ/ZWNJ for conjuncts!)
+    .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+    // Remove space directly before Devanagari combining marks / matras / anusvara / chandrabindu / visarga / halant
+    .replace(/ +(?=[\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963])/g, '')
+    // Remove space directly after halant (्) when followed by a Devanagari consonant (rejoins broken conjuncts like "स म स ् य ा" -> "समस्या")
+    .replace(/\u094D +(?=[\u0915-\u0939\u0958-\u095F])/g, '\u094D')
+    // Remove stray space before closing punctuation / Hindi danda (।) and after opening brackets
+    .replace(/ +([,.:;?!।॥)\]])/g, '$1')
+    .replace(/([(\[]) +/g, '$1')
+    // Collapse multiple horizontal spaces
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Reconstructs exact reading order & word spacing from pdf.js text items using real X/Y coordinates
+ * and glyph widths — so Devanagari syllables and matras stay joined exactly as rendered in the PDF.
+ */
+export function reconstructPdfPageLines(items: PdfTextItemLike[]): string {
+  interface Positioned {
+    str: string;
+    x: number;
+    y: number;
+    w: number;
+    fontSize: number;
+    hasEOL: boolean;
+  }
+
+  const placed: Positioned[] = [];
+  for (const item of items) {
+    const rawStr = typeof item.str === 'string' ? item.str : '';
+    if (!rawStr) continue;
+    const t = item.transform || [10, 0, 0, 10, 0, 0];
+    const fontSize = Math.max(6, Math.hypot(t[0] || 0, t[1] || 0) || Math.abs(item.height || 0) || 10);
+    placed.push({
+      str: rawStr,
+      x: t[4] || 0,
+      y: t[5] || 0,
+      w: typeof item.width === 'number' && item.width >= 0 ? item.width : rawStr.length * fontSize * 0.45,
+      fontSize,
+      hasEOL: Boolean(item.hasEOL),
+    });
+  }
+
+  if (placed.length === 0) return '';
+
+  // Group into visual rows sorted top-to-bottom (higher PDF Y = higher on page)
+  placed.sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows: Positioned[][] = [];
+  for (const p of placed) {
+    const lastRow = rows[rows.length - 1];
+    const refY = lastRow ? lastRow[0].y : 0;
+    const tol = Math.min(6, Math.max(2.5, p.fontSize * 0.45));
+    if (lastRow && Math.abs(p.y - refY) <= tol) {
+      lastRow.push(p);
+    } else {
+      rows.push([p]);
+    }
+  }
+
+  const lines: string[] = [];
+  for (const row of rows) {
+    row.sort((a, b) => a.x - b.x);
+    let line = '';
+    let prev: Positioned | null = null;
+    for (const cur of row) {
+      if (!cur.str) continue;
+      // Pure whitespace run: treat as separator only if we already have text
+      if (!cur.str.trim()) {
+        if (line && !line.endsWith(' ')) line += ' ';
+        prev = cur;
+        continue;
+      }
+      if (!prev || !line) {
+        line = cur.str.replace(/^\s+/, '');
+        prev = cur;
+        continue;
+      }
+      const gap = cur.x - (prev.x + prev.w);
+      const refSize = Math.max(prev.fontSize, cur.fontSize);
+      const curTrimmedStart = cur.str.replace(/^\s+/, '');
+      const prevEndsHalant = /\u094D$/.test(line);
+      const curStartsCombining = DEVA_COMBINING_START_RE.test(curTrimmedStart);
+      const prevHasDeva = DEVA_CHAR_RE.test(line.slice(-2));
+      const curHasDeva = DEVA_CHAR_RE.test(curTrimmedStart.slice(0, 2));
+      const hasExplicitSpace = /\s$/.test(prev.str) || /^\s/.test(cur.str);
+
+      // Slightly tighter threshold for Devanagari keeps matras/syllables welded together
+      const spaceThreshold = prevHasDeva && curHasDeva ? refSize * 0.28 : refSize * 0.22;
+      const shouldAddSpace =
+        !curStartsCombining &&
+        !prevEndsHalant &&
+        !line.endsWith(' ') &&
+        !/[([{"']$/.test(line) &&
+        !/^[,.:;?!।॥)\]]/.test(curTrimmedStart) &&
+        (hasExplicitSpace || gap > spaceThreshold);
+
+      line += shouldAddSpace ? ` ${curTrimmedStart}` : curTrimmedStart;
+      prev = cur;
+    }
+
+    const cleaned = fixDevanagariMatraSpacing(line);
+    if (cleaned) lines.push(cleaned);
+  }
+
+  return lines.join('\n').trim();
+}
+
+/**
+ * Detects scanned pages or broken Hindi PDF font/CMap text layers (e.g. PUA glyphs, replacement chars,
+ * visual-order leading matras, or heavily fragmented single-letter Devanagari runs).
+ */
+export function isGarbledPdfText(text: string): { garbled: boolean; reason?: string } {
+  const clean = text.trim();
+  if (clean.length < 25) {
+    return { garbled: true, reason: 'Page appears scanned / image-only' };
+  }
+  const replacementCount = (clean.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
+  if (replacementCount / clean.length > 0.015) {
+    return { garbled: true, reason: 'Broken PDF font encoding (missing Unicode map)' };
+  }
+  // Visual-order Hindi matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ः) can NEVER start a valid Unicode Hindi word!
+  const leadingMatras = (clean.match(/(?:^|[\s([{"'])[\u093E-\u094F\u0902\u0903]/g) || []).length;
+  if (leadingMatras >= 2) {
+    return { garbled: true, reason: 'Broken visual-order Hindi matra encoding detected' };
+  }
+  // Fragmented Devanagari like "प र ि व ा र" (many 1-char Devanagari tokens separated by spaces)
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  const singleDevaTokens = tokens.filter((t) => /^[\u0904-\u0939]$/.test(t)).length;
+  if (tokens.length >= 12 && singleDevaTokens / tokens.length > 0.25) {
+    return { garbled: true, reason: 'Fragmented Hindi glyph layer detected' };
+  }
+  return { garbled: false };
+}
+
 /**
  * Extract structured text page-by-page from a PDF using pdfjs-dist (zero cost, runs locally).
- * If a page contains almost no embedded text, runs free client-side OCR via tesseract.js (eng+hin).
+ * Uses X/Y geometry reconstruction for exact Devanagari matra/spacing, and runs high-res white-bg
+ * Tesseract.js OCR (hin+eng) automatically if a page is scanned, has broken Hindi encoding, or mode === 'ocr'.
  */
 async function extractFromPdf(
   file: File,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  pdfMode: PdfReadMode = 'auto'
 ): Promise<{ pages: ConversionResult['pages']; ocrUsed: boolean; warnings: string[] }> {
   const warnings: string[] = [];
   const pdfjsLib = await import('pdfjs-dist');
@@ -64,51 +223,57 @@ async function extractFromPdf(
   for (let p = 1; p <= pdf.numPages; p++) {
     onProgress?.(`Reading PDF page ${p} of ${pdf.numPages}…`);
     const page = await pdf.getPage(p);
-    const tc = await page.getTextContent();
-    // Reconstruct lines using Y-coordinate proximity so original order is preserved
-    const items = tc.items as Array<{ str?: string; transform?: number[] }>;
-    const lines: string[] = [];
-    let currentLine = '';
-    let lastY: number | null = null;
-    for (const item of items) {
-      const str = (item.str || '').trim();
-      if (!str) continue;
-      const y = item.transform ? Math.round(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 3) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = str;
-      } else {
-        currentLine = currentLine ? `${currentLine} ${str}` : str;
-      }
-      lastY = y;
-    }
-    if (currentLine.trim()) lines.push(currentLine.trim());
-    let text = lines.join('\n').trim();
+    let text = '';
+    let garbleCheck: { garbled: boolean; reason?: string } = { garbled: false };
 
-    // Scanned PDF fallback: run client-side OCR via Tesseract.js if page text is empty/minimal
-    if (text.length < 25) {
-      onProgress?.(`Page ${p} appears scanned — running free client-side OCR (Hindi + English)…`);
+    if (pdfMode !== 'ocr') {
+      const tc = await page.getTextContent();
+      text = reconstructPdfPageLines(tc.items as PdfTextItemLike[]);
+      garbleCheck = isGarbledPdfText(text);
+    }
+
+    const shouldRunOcr = pdfMode === 'ocr' || (pdfMode === 'auto' && garbleCheck.garbled);
+
+    if (shouldRunOcr) {
+      const reasonMsg =
+        pdfMode === 'ocr'
+          ? 'High-Accuracy Hindi OCR requested'
+          : garbleCheck.reason || 'Scanned / broken Hindi font layer';
+      onProgress?.(`Page ${p}/${pdf.numPages}: ${reasonMsg} — running Hindi+English OCR…`);
       try {
-        const viewport = page.getViewport({ scale: 1.8 });
+        // High resolution + solid white background dramatically improves Devanagari matra accuracy!
+        const viewport = page.getViewport({ scale: 2.5 });
         const canvas = document.createElement('canvas');
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport, canvas }).promise;
           const Tesseract = await import('tesseract.js');
-          const ocrRes = await Tesseract.recognize(canvas, 'eng+hin');
-          text = (ocrRes.data?.text || '').trim();
+          // Hindi primary (hin+eng) reads matras (ि, ी, ु, ू, े, ै, ो, ौ, ं, ँ) much more accurately than eng+hin!
+          const ocrRes = await Tesseract.recognize(canvas, 'hin+eng');
+          const ocrText = fixDevanagariMatraSpacing(ocrRes.data?.text || '').replace(/\n{3,}/g, '\n\n');
+          const normalizedOcr = (ocrRes.data?.text || '')
+            .split(/\r?\n/)
+            .map((ln) => fixDevanagariMatraSpacing(ln))
+            .join('\n')
+            .trim();
+          const finalOcr = normalizedOcr || ocrText;
           const conf = Math.round(ocrRes.data?.confidence || 0);
           ocrUsed = true;
-          pages.push({ pageNumber: p, text, isOcr: true, confidence: conf });
+          pages.push({ pageNumber: p, text: finalOcr, isOcr: true, confidence: conf });
+          if (garbleCheck.reason && pdfMode === 'auto' && garbleCheck.reason !== 'Page appears scanned / image-only') {
+            warnings.push(`Page ${p}: ${garbleCheck.reason} — automatically re-read with Hindi+English OCR (${conf}% confidence).`);
+          }
           if (conf < 75) {
-            warnings.push(`Page ${p} OCR confidence is ${conf}% — please review highlighted items manually.`);
+            warnings.push(`Page ${p} OCR confidence is ${conf}% — please double-check highlighted lines against the original PDF.`);
           }
           continue;
         }
       } catch (err) {
-        warnings.push(`OCR could not run on page ${p}: ${(err as Error).message}. You can paste its text manually.`);
+        warnings.push(`OCR could not run on page ${p}: ${(err as Error).message}. Check internet for first-time Hindi OCR model download or try Embedded Text mode.`);
       }
     }
 
@@ -126,7 +291,12 @@ async function extractFromDocx(file: File): Promise<{ text: string; warnings: st
   const buf = await file.arrayBuffer();
   const res = await mammoth.extractRawText({ arrayBuffer: buf });
   const warnings = (res.messages || []).map((m) => m.message).filter(Boolean);
-  return { text: (res.value || '').trim(), warnings };
+  const cleaned = (res.value || '')
+    .split(/\r?\n/)
+    .map((ln) => fixDevanagariMatraSpacing(ln))
+    .join('\n')
+    .trim();
+  return { text: cleaned, warnings };
 }
 
 /**
@@ -356,13 +526,13 @@ export function parseRawTextToQuestionnaire(
   if (pages.length > 0) {
     for (const pg of pages) {
       for (const raw of pg.text.split(/\r?\n/)) {
-        const line = raw.trim();
+        const line = fixDevanagariMatraSpacing(raw);
         if (line) taggedLines.push({ line, pageNumber: pg.pageNumber, isOcr: pg.isOcr, confidence: pg.confidence });
       }
     }
   } else {
     for (const raw of fullText.split(/\r?\n/)) {
-      const line = raw.trim();
+      const line = fixDevanagariMatraSpacing(raw);
       if (line) taggedLines.push({ line, pageNumber: 1 });
     }
   }
@@ -746,7 +916,8 @@ export function parseRawTextToQuestionnaire(
 
 export async function convertUploadedFileToQuestionnaire(
   file: File,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  options: { pdfMode?: PdfReadMode } = {}
 ): Promise<ConversionResult> {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   if (ext === 'doc') {
@@ -755,7 +926,7 @@ export async function convertUploadedFileToQuestionnaire(
   const originalDataUrl = await readAsDataUrl(file);
 
   if (ext === 'pdf') {
-    const { pages, ocrUsed, warnings } = await extractFromPdf(file, onProgress);
+    const { pages, ocrUsed, warnings } = await extractFromPdf(file, onProgress, options.pdfMode || 'auto');
     const fullText = pages.map((p) => p.text).join('\n\n');
     const res = parseRawTextToQuestionnaire(fullText, file.name, 'pdf', pages, ocrUsed, file.type || 'application/pdf', file.size);
     res.warnings.unshift(...warnings);

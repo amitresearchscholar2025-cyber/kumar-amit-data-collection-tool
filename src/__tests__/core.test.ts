@@ -777,6 +777,42 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(hi.questions[0].label).not.toContain('मुझे सीतापुर');
     expect(hi.questions.some((q) => /गाय|भैंस|बकरी|पशुधन/.test(q.label))).toBe(true);
   });
+
+  it('repairs broken Devanagari PDF matra/halant spacing without corrupting real Hindi word spaces', async () => {
+    const { fixDevanagariMatraSpacing } = await import('../lib/documentConverter');
+    expect(fixDevanagariMatraSpacing('परिव ा र  की  समस ् याएँ  ।')).toBe('परिवा र की समस्याएँ।');
+    expect(fixDevanagariMatraSpacing('परिव ार  की  समस ् याएँ  ।')).toBe('परिवार की समस्याएँ।');
+    expect(fixDevanagariMatraSpacing('स ् वास ् थ ् य   सुविध ाएँ ?')).toBe('स्वास्थ्य सुविधाएँ?');
+    expect(fixDevanagariMatraSpacing('( क )  पश ुपालन')).toBe('(क) पशुपालन');
+    // Preserves legitimate word spaces (including after ा!) untouched!
+    expect(fixDevanagariMatraSpacing('सीतापुर जिले का नाम क्या जा रहा है')).toBe('सीतापुर जिले का नाम क्या जा रहा है');
+  });
+
+  it('reconstructs PDF lines from X/Y coordinates without inserting bogus spaces inside Hindi words', async () => {
+    const { reconstructPdfPageLines } = await import('../lib/documentConverter');
+    // Simulate pdf.js returning fragmented Devanagari runs for "परिवार की आय" on one line
+    const items = [
+      { str: 'परि', transform: [12, 0, 0, 12, 50, 700], width: 14 },
+      { str: 'वा', transform: [12, 0, 0, 12, 64, 700], width: 10 },
+      { str: 'र', transform: [12, 0, 0, 12, 74, 700], width: 6 },
+      { str: 'की', transform: [12, 0, 0, 12, 88, 700], width: 10 }, // gap = 8 > 12*0.28 = 3.36 => word space!
+      { str: 'आ', transform: [12, 0, 0, 12, 106, 700], width: 10 }, // gap = 8 => word space!
+      { str: 'य', transform: [12, 0, 0, 12, 116, 700], width: 6 },
+      // Second line out of order (test Y/X sorting)
+      { str: 'है?', transform: [12, 0, 0, 12, 72, 680], width: 12 },
+      { str: 'क्या', transform: [12, 0, 0, 12, 50, 680], width: 14 },
+    ];
+    expect(reconstructPdfPageLines(items)).toBe('परिवार की आय\nक्या है?');
+  });
+
+  it('auto-detects scanned, broken-font, visual-order matra, and fragmented Hindi PDFs for OCR fallback', async () => {
+    const { isGarbledPdfText } = await import('../lib/documentConverter');
+    expect(isGarbledPdfText('short').garbled).toBe(true);
+    expect(isGarbledPdfText('Q1. \uFFFD\uFFFD\uFFFD \uE012\uE013 broken font output line here').garbled).toBe(true);
+    expect(isGarbledPdfText('िपरवार का मुख्य िकसान व्यवसाय है और आय').garbled).toBe(true);
+    expect(isGarbledPdfText('प र ि व ा र क ी म ु ख ् य आ य क ् य ा ह ै').garbled).toBe(true);
+    expect(isGarbledPdfText('1. परिवार की आय का मुख्य स्रोत क्या है? कृपया सही विकल्प चुनें।').garbled).toBe(false);
+  });
 });
 
 
