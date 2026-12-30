@@ -887,6 +887,45 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[2].id).length).toBe(1);
     expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[3].id).length).toBe(1);
   });
+
+  it('includes the exact digitized Sitapur Dairy Women Empowerment questionnaire (newrrr.pdf) with 6 sections, multi-select, and allowDeselect', async () => {
+    const { getBuiltInTemplates } = await import('../data/templates');
+    const { SITAPUR_EXACT_TEMPLATE_ID } = await import('../data/sitapurDairyWomenTemplate');
+    const bundle = getBuiltInTemplates().find((b) => b.questionnaire.id === SITAPUR_EXACT_TEMPLATE_ID);
+    expect(bundle).toBeTruthy();
+    const { sections, questions } = bundle!.version;
+    expect(sections.length).toBe(6);
+    expect(sections.map((s) => s.title.split(':')[0])).toEqual([
+      'भाग ए',
+      'भाग बी',
+      'भाग सी',
+      'भाग डी',
+      'भाग ई',
+      "उत्तरदाता के विशेष विचार / केस स्टडी नोट्स (Field Investigator's Note)",
+    ]);
+    // Every variable name must be unique
+    const vars = questions.map((q) => q.variableName);
+    expect(new Set(vars).size).toBe(vars.length);
+    // Every choice / yes_no / matrix question must support deselecting!
+    const selectable = questions.filter((q) =>
+      ['single_choice', 'yes_no', 'multiple_choice', 'matrix'].includes(q.type)
+    );
+    expect(selectable.every((q) => q.allowDeselect === true)).toBe(true);
+    // Multi-select questions properly configured
+    expect(questions.find((q) => q.variableName === 'milk_selling_channels')?.type).toBe('multiple_choice');
+    expect(questions.find((q) => q.variableName === 'savings_location')?.type).toBe('multiple_choice');
+    expect(questions.find((q) => q.variableName === 'dairy_problems_faced')?.type).toBe('multiple_choice');
+    // Conditional DBT rule linked to bank_single_account === Yes
+    const dbt = questions.find((q) => q.variableName === 'milk_money_dbt');
+    expect(dbt?.condition?.rules[0].sourceVariable).toBe('bank_single_account');
+    expect(dbt?.condition?.rules[0].value).toBe('Yes');
+    // Ranking (भाग डी Q1) & Matrix (भाग डी Q2)
+    expect(questions.find((q) => q.variableName === 'dairy_income_priority')?.type).toBe('ranking');
+    expect(questions.find((q) => q.variableName === 'decision_participation_matrix')?.type).toBe('matrix');
+    // Auto-calculated totals
+    expect(questions.find((q) => q.variableName === 'cow_total_count')?.formula).toContain('cow_indigenous_count');
+    expect(questions.find((q) => q.variableName === 'total_milch_animals')?.formula).toContain('buffalo_count');
+  });
 });
 
 

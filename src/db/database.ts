@@ -229,12 +229,14 @@ export async function initializeDatabase(): Promise<{ recoveredFromMirror: boole
     });
   }
 
-  // 2. Ensure built-in questionnaire templates exist
-  const templatesCount = await db.questionnaires.filter((q) => q.isTemplate).count();
-  if (templatesCount === 0) {
-    const bundles = getBuiltInTemplates();
-    await db.questionnaires.bulkPut(bundles.map((b) => b.questionnaire));
-    await db.questionnaireVersions.bulkPut(bundles.map((b) => b.version));
+  // 2. Ensure all built-in questionnaire templates exist (non-destructive per-ID upsert so existing users also get newly added exact templates!)
+  const bundles = getBuiltInTemplates();
+  for (const b of bundles) {
+    const exists = await db.questionnaires.get(b.questionnaire.id);
+    if (!exists) {
+      await db.questionnaires.put(b.questionnaire);
+      await db.questionnaireVersions.put(b.version);
+    }
   }
 
   // 3. Ensure default 10 livestock categories exist (Cow, Buffalo, Ox/Bull, Calf, Heifer, Goat, Sheep, Pig, Poultry, Other)

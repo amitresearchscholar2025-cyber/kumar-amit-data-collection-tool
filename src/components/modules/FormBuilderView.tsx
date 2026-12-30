@@ -1567,10 +1567,31 @@ export const FormBuilderView: React.FC = () => {
       {/* TAB 3: Editable Built-In & Custom Templates */}
       {subTab === 'templates' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {templates.map((tpl) => (
-            <div key={tpl.id} className="ka-card p-5 flex flex-col justify-between">
+          {[...templates]
+            .sort((a, b) =>
+              a.id === 'tpl_sitapur_dairy_women_exact'
+                ? -1
+                : b.id === 'tpl_sitapur_dairy_women_exact'
+                  ? 1
+                  : 0
+            )
+            .map((tpl) => {
+              const isExactFeatured = tpl.id === 'tpl_sitapur_dairy_women_exact';
+              return (
+            <div
+              key={tpl.id}
+              className={`ka-card p-5 flex flex-col justify-between ${
+                isExactFeatured ? 'ring-2 ring-emerald-500/80 bg-emerald-50/30 dark:bg-emerald-950/15' : ''
+              }`}
+            >
               <div>
-                <span className="ka-badge bg-brand-50 text-brand-700 ring-brand-600/20 dark:bg-brand-950 dark:text-brand-300 mb-2">
+                <span
+                  className={`ka-badge mb-2 ${
+                    isExactFeatured
+                      ? 'bg-emerald-100 text-emerald-800 ring-emerald-600/20 dark:bg-emerald-950 dark:text-emerald-300'
+                      : 'bg-brand-50 text-brand-700 ring-brand-600/20 dark:bg-brand-950 dark:text-brand-300'
+                  }`}
+                >
                   {tpl.category}
                 </span>
                 <h3 className="font-bold text-slate-900 dark:text-slate-100">{tpl.title}</h3>
@@ -1579,7 +1600,7 @@ export const FormBuilderView: React.FC = () => {
               </div>
               <div className="flex items-center gap-2 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button type="button" className="ka-btn-primary text-xs py-1.5 flex-1" onClick={() => cloneTemplateToProject(tpl)}>
-                  <Plus className="w-3.5 h-3.5" /> Use & Customize
+                  <Plus className="w-3.5 h-3.5" /> {isExactFeatured ? 'Add Exact Form to Project' : 'Use & Customize'}
                 </button>
                 <button type="button" className="ka-btn-ghost text-xs p-1.5" onClick={() => void duplicateTemplate(tpl)} title="Duplicate template">
                   <Copy className="w-3.5 h-3.5" />
@@ -1592,7 +1613,8 @@ export const FormBuilderView: React.FC = () => {
                 </button>
               </div>
             </div>
-          ))}
+              );
+            })}
         </div>
       )}
 

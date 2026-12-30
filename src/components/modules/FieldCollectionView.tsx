@@ -1165,16 +1165,33 @@ export const FieldCollectionView: React.FC = () => {
                   return (
                     <tr key={row.code}>
                       <td className="ka-td font-medium">{row.label}</td>
-                      {q.matrixCols!.map((col) => (
-                        <td key={col.code} className="ka-td text-center">
-                          <input
-                            type="radio"
-                            name={`${q.id}_${row.code}`}
-                            checked={obj[row.code] === col.code}
-                            onChange={() => setVal({ ...obj, [row.code]: col.code })}
-                          />
-                        </td>
-                      ))}
+                      {q.matrixCols!.map((col) => {
+                        const checked = obj[row.code] === col.code;
+                        return (
+                          <td key={col.code} className="ka-td text-center">
+                            <button
+                              type="button"
+                              aria-pressed={checked}
+                              onClick={() => {
+                                const next = { ...obj };
+                                if (checked && q.allowDeselect) {
+                                  delete next[row.code];
+                                } else {
+                                  next[row.code] = col.code;
+                                }
+                                setVal(next);
+                              }}
+                              className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                                checked
+                                  ? 'bg-brand-700 text-white border-brand-700 shadow-sm'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-500'
+                              }`}
+                            >
+                              {checked ? '✓ ' : ''}{col.label}
+                            </button>
+                          </td>
+                        );
+                      })}
                     </tr>
                   );
                 })}

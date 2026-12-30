@@ -1,4 +1,5 @@
 import type { Questionnaire, QuestionnaireVersion, RepeatSubField } from '../types';
+import { buildSitapurDairyWomenTemplate } from './sitapurDairyWomenTemplate';
 
 export interface TemplateBundle {
   questionnaire: Questionnaire;
@@ -441,5 +442,8 @@ export function getBuiltInTemplates(): TemplateBundle[] {
         { id: 'ca_q5', sectionId: 'ca_s1', order: 4, type: 'yes_no', variableName: 'has_insurance', label: 'Enrolled in Crop Insurance?', labelHi: 'क्या फसल बीमा कराया है?', required: false, options: [{ code: 'Yes', label: 'Yes', labelHi: 'हाँ' }, { code: 'No', label: 'No', labelHi: 'नहीं' }] },
       ]
     ),
+
+    // 13. Exact User Questionnaire (newrrr.pdf): Sitapur Dairy Farming & Rural Women Empowerment
+    buildSitapurDairyWomenTemplate(),
   ];
 }
