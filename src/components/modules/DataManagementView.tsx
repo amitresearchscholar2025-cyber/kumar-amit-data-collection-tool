@@ -133,14 +133,14 @@ export const DataManagementView: React.FC = () => {
 
   const handleBulkExport = () => {
     const subset = selectedIds.size > 0 ? filtered.filter((r) => selectedIds.has(r.id)) : filtered;
-    const file = downloadExcelWorkbook({
+    const { fileName } = downloadExcelWorkbook({
       project: activeProject,
       responses: subset,
       geoUnits,
       versions,
       anonymize: activeProject.anonymizeByDefault,
     });
-    notify(`Exported ${subset.length} record(s) to ${file}`, 'success');
+    notify(`Exported ${subset.length} record(s) to ${fileName}`, 'success');
   };
 
   const handleBulkApprove = async () => {

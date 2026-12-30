@@ -247,13 +247,14 @@ describe('500-Record Data Quality, Multi-Sheet Excel Export & QGIS GeoJSON', () 
     expect(qa.issues.some((i) => i.ruleType === 'inconsistent_answer')).toBe(true);
     expect(qa.issues.some((i) => i.ruleType === 'fast_submission')).toBe(true);
 
-    // Excel workbook verification (all 14 sheets + linked repeating sheets)
+    // Excel workbook verification (legacy full 14-sheet mode incl. placeholders + linked repeating sheets)
     const { workbook } = generateResearchExcelWorkbook({
       project,
       responses,
       geoUnits,
       versions: [tpl.version],
       anonymize: true,
+      cleanWorkbook: false,
     });
     expect(workbook.SheetNames).toContain('Raw_Data');
     expect(workbook.SheetNames).toContain('Cleaned_Data');
@@ -411,13 +412,14 @@ describe('Multi-Category Livestock System & 9-Sheet Excel Export', () => {
     expect(summaryJson[0].Total_Livestock).toBe(19);
     expect(summaryJson[0].Excluded_Young_Subset).toBe(3);
 
-    // Category filter check (only cow & goat exported)
+    // Category filter check (only cow & goat exported — empty Buffalo_Details omitted cleanly!)
     const filteredWb = generateResearchExcelWorkbook({
       project: proj, responses: [resp], geoUnits: [], versions: [tpl.version],
       livestockRecords: records, selectedLivestockCategories: ['cow', 'goat'],
     });
-    const buffRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(filteredWb.workbook.Sheets.Buffalo_Details);
-    expect(buffRows[0].Note).toContain('No records');
+    expect(filteredWb.workbook.SheetNames).toContain('Cow_Details');
+    expect(filteredWb.workbook.SheetNames).toContain('Goat_Details');
+    expect(filteredWb.workbook.SheetNames).not.toContain('Buffalo_Details');
   });
 });
 
@@ -1092,6 +1094,159 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(wei.scoresByIndex[1]?.level).toBe('Low');
     expect(wei.scoresByIndex[2]).toBeNull();
     expect(wei.stats?.mean).toBe(50);
+  });
+
+  it('generates a complete zero-fluff Sitapur Excel workbook with all data & analytics and NO empty/meaningless sheets or columns', async () => {
+    const XLSX = await import('xlsx');
+    const { buildSitapurDairyWomenTemplate } = await import('../data/sitapurDairyWomenTemplate');
+    const tpl = buildSitapurDairyWomenTemplate();
+    const project: ResearchProject = {
+      id: 'proj_sitapur_clean',
+      code: 'SIT',
+      title: 'Sitapur Dairy Farming Study',
+      topic: 'Dairy & Women Empowerment',
+      objectives: '', researchQuestions: '', studyArea: 'Sitapur',
+      methodology: 'Primary Survey', researchPeriod: '2026', dataCollectionPeriod: '2026',
+      dataType: 'primary', samplingTechnique: 'purposive', targetSampleSize: 100,
+      description: '', status: 'active', gpsEnabled: false, anonymizeByDefault: false,
+      defaultLanguage: 'both', hierarchyLevels: HIERARCHY_PRESETS.indian_admin.levels,
+      createdBy: 'owner', createdAt: '2026-12-30T00:00:00Z', updatedAt: '2026-12-30T00:00:00Z',
+    };
+
+    const responses: SurveyResponse[] = [
+      {
+        id: 's1', projectId: 'proj_sitapur_clean', surveyId: 'SIT-SV-0001', respondentId: 'RP-0001', householdId: 'SIT-SV-0001',
+        questionnaireId: tpl.questionnaire.id, questionnaireVersionId: tpl.version.id, versionNumber: 1,
+        geoPath: {}, surveyDate: '2026-12-30', surveyTime: '10:00',
+        startedAt: '2026-12-30T09:50:00Z', submittedAt: '2026-12-30T10:00:00Z', durationSeconds: 600,
+        investigatorId: 'u1', investigatorName: 'Amit', createdBy: 'u1',
+        answers: {
+          respondent_name: 'Sunita',
+          age_group: 'A',
+          education_level: 'D',
+          family_type: 'B',
+          land_availability: 'C',
+          cow_indigenous_count: 2,
+          cow_jersey_hf_count: 1,
+          cow_total_count: 3,
+          buffalo_count: 2,
+          total_milch_animals: 5,
+          daily_milk_production_l: 20,
+          milk_home_use_l: 4,
+          milk_sold_l: 16,
+          milk_selling_channels: ['A', 'B'],
+          daily_livestock_hours: 'B',
+          monthly_dairy_net_income: 15000,
+          milk_money_receiver: 'A',
+          bank_single_account: 'Yes',
+          milk_money_dbt: 'Yes',
+          income_spending_decision: 'A',
+          atm_mobile_banking_use: 'A',
+          savings_location: ['A', 'B'],
+          dairy_income_priority: ['A', 'B', 'C', 'D'],
+          decision_participation_matrix: { A: 'Yes', B: 'Yes', C: 'Yes' },
+          social_respect_change: 'A',
+          shg_or_dairy_member: 'Yes',
+          govt_support_status: 'A',
+          dairy_problems_faced: ['A', 'D'],
+        },
+        repeatingData: {},
+        attachments: [],
+        status: 'submitted',
+        syncStatus: 'local',
+        syncVersion: 1,
+        updatedAt: '2026-12-30T10:00:00Z',
+      },
+      {
+        id: 's2', projectId: 'proj_sitapur_clean', surveyId: 'SIT-SV-0002', respondentId: 'RP-0002', householdId: 'SIT-SV-0002',
+        questionnaireId: tpl.questionnaire.id, questionnaireVersionId: tpl.version.id, versionNumber: 1,
+        geoPath: {}, surveyDate: '2026-12-30', surveyTime: '10:30',
+        startedAt: '2026-12-30T10:20:00Z', submittedAt: '2026-12-30T10:30:00Z', durationSeconds: 600,
+        investigatorId: 'u1', investigatorName: 'Amit', createdBy: 'u1',
+        answers: {
+          respondent_name: 'Meera',
+          age_group: 'B',
+          education_level: 'B',
+          family_type: 'A',
+          land_availability: 'B',
+          cow_indigenous_count: 1,
+          cow_jersey_hf_count: 0,
+          cow_total_count: 1,
+          buffalo_count: 1,
+          total_milch_animals: 2,
+          daily_milk_production_l: 8,
+          milk_home_use_l: 2,
+          milk_sold_l: 6,
+          milk_selling_channels: ['A'],
+          daily_livestock_hours: 'C',
+          monthly_dairy_net_income: 5000,
+          milk_money_receiver: 'C',
+          bank_single_account: 'No',
+          income_spending_decision: 'C',
+          atm_mobile_banking_use: 'C',
+          savings_location: ['C'],
+          dairy_income_priority: ['B', 'A', 'D', 'C'],
+          decision_participation_matrix: { A: 'Yes', B: 'No', C: 'No' },
+          social_respect_change: 'B',
+          shg_or_dairy_member: 'No',
+          govt_support_status: 'C',
+          dairy_problems_faced: ['A', 'C'],
+        },
+        repeatingData: {},
+        attachments: [],
+        status: 'submitted',
+        syncStatus: 'local',
+        syncVersion: 1,
+        updatedAt: '2026-12-30T10:30:00Z',
+      },
+    ];
+
+    const { workbook } = generateResearchExcelWorkbook({
+      project,
+      responses,
+      geoUnits: [],
+      versions: [tpl.version],
+      anonymize: false,
+      cleanWorkbook: true,
+    });
+
+    // Must contain ALL real data + exact analytical sheets
+    expect(workbook.SheetNames).toContain('Raw_Data');
+    expect(workbook.SheetNames).toContain('Cleaned_Data');
+    expect(workbook.SheetNames).toContain('Descriptive_Statistics');
+    expect(workbook.SheetNames).toContain('Frequency_Distribution');
+    expect(workbook.SheetNames).toContain('Multi_Select_Summary');
+    expect(workbook.SheetNames).toContain('Ranking_Summary');
+    expect(workbook.SheetNames).toContain('Matrix_Summary');
+    expect(workbook.SheetNames).toContain('Women_Empowerment_Index');
+    expect(workbook.SheetNames).toContain('Cross_Tabulation');
+    expect(workbook.SheetNames).toContain('Codebook');
+
+    // Must NOT contain empty / irrelevant fluff sheets!
+    expect(workbook.SheetNames).not.toContain('Geographical_Information');
+    expect(workbook.SheetNames).not.toContain('Block_Wise_Summary');
+    expect(workbook.SheetNames).not.toContain('Village_Wise_Summary');
+    expect(workbook.SheetNames).not.toContain('Charts');
+    expect(workbook.SheetNames).not.toContain('Sampling_Summary');
+    expect(workbook.SheetNames).not.toContain('Investigator_Summary');
+    expect(workbook.SheetNames).not.toContain('Data_Quality_Report');
+    expect(workbook.SheetNames).not.toContain('Household_Livestock_Summary');
+    expect(workbook.SheetNames).not.toContain('Cow_Details');
+
+    // Descriptive_Statistics must include currency variable monthly_dairy_net_income!
+    const descRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Descriptive_Statistics);
+    const incRow = descRows.find((r) => r.Variable === 'monthly_dairy_net_income');
+    expect(incRow?.Mean).toBe(10000);
+
+    // Cleaned_Data must use readable labels, expanded matrix columns, and NO unused metadata columns!
+    const cleanRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Cleaned_Data);
+    expect(cleanRows[0].age_group).toBe('18–30 years');
+    expect(cleanRows[0].milk_selling_channels).toContain('Local village milkman');
+    expect(cleanRows[0].dairy_income_priority).toContain('#1 ');
+    expect(cleanRows[0].decision_participation_matrix_A).toBe('Yes');
+    expect(Object.keys(cleanRows[0])).not.toContain('Is_Synthetic_Test');
+    expect(Object.keys(cleanRows[0])).not.toContain('Latitude');
+    expect(Object.keys(cleanRows[0])).not.toContain('Longitude');
   });
 });
 
