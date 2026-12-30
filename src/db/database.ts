@@ -23,6 +23,7 @@ import type {
 } from '../types';
 import { HIERARCHY_PRESETS } from '../data/presets';
 import { getBuiltInTemplates } from '../data/templates';
+import { SITAPUR_EXACT_TEMPLATE_ID } from '../data/sitapurDairyWomenTemplate';
 import { getDefaultLivestockCategoryObjects } from '../data/livestockPresets';
 import { convertLegacyRepeatToLivestockRecords } from '../lib/livestock';
 import { ROLE_DEFAULT_PERMISSIONS, generateId } from '../lib/security';
@@ -229,11 +230,15 @@ export async function initializeDatabase(): Promise<{ recoveredFromMirror: boole
     });
   }
 
-  // 2. Ensure all built-in questionnaire templates exist (non-destructive per-ID upsert so existing users also get newly added exact templates!)
+  // 2. Ensure all built-in questionnaire templates exist (non-destructive per-ID upsert so existing users also get newly added/updated exact templates without touching cloned project forms or responses!)
   const bundles = getBuiltInTemplates();
   for (const b of bundles) {
     const exists = await db.questionnaires.get(b.questionnaire.id);
-    if (!exists) {
+    const shouldRefreshExactTemplate =
+      Boolean(exists?.isTemplate) &&
+      b.questionnaire.id === SITAPUR_EXACT_TEMPLATE_ID &&
+      (exists?.updatedAt || '') < b.questionnaire.updatedAt;
+    if (!exists || shouldRefreshExactTemplate) {
       await db.questionnaires.put(b.questionnaire);
       await db.questionnaireVersions.put(b.version);
     }

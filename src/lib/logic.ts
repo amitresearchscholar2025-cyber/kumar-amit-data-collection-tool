@@ -315,7 +315,7 @@ export function formatLabel(
   mode: 'en' | 'hi' | 'both'
 ): string {
   if (mode === 'hi' && hi) return hi;
-  if (mode === 'both' && hi) return `${en} / ${hi}`;
+  if (mode === 'both' && hi && hi.trim() !== en.trim()) return `${en} / ${hi}`;
   return en;
 }
 

@@ -888,21 +888,52 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(enRes.questions.filter((q) => q.sectionId === enRes.sections[3].id).length).toBe(1);
   });
 
-  it('includes the exact digitized Sitapur Dairy Women Empowerment questionnaire (newrrr.pdf) with 6 sections, multi-select, and allowDeselect', async () => {
+  it('includes the exact digitized Sitapur Dairy Women Empowerment questionnaire (newrrr.pdf) with 6 sections, English/Hindi separation, no village option, multi-select, and allowDeselect', async () => {
     const { getBuiltInTemplates } = await import('../data/templates');
     const { SITAPUR_EXACT_TEMPLATE_ID } = await import('../data/sitapurDairyWomenTemplate');
+    const { formatLabel } = await import('../lib/logic');
     const bundle = getBuiltInTemplates().find((b) => b.questionnaire.id === SITAPUR_EXACT_TEMPLATE_ID);
     expect(bundle).toBeTruthy();
     const { sections, questions } = bundle!.version;
     expect(sections.length).toBe(6);
     expect(sections.map((s) => s.title.split(':')[0])).toEqual([
+      'Part A',
+      'Part B',
+      'Part C',
+      'Part D',
+      'Part E',
+      "Respondent's Special Views / Case Study Notes (Field Investigator's Note)",
+    ]);
+    expect(sections.map((s) => (s.titleHi || '').split(':')[0])).toEqual([
       'भाग ए',
       'भाग बी',
       'भाग सी',
       'भाग डी',
       'भाग ई',
-      "उत्तरदाता के विशेष विचार / केस स्टडी नोट्स (Field Investigator's Note)",
+      'उत्तरदाता के विशेष विचार / केस स्टडी नोट्स',
     ]);
+    // Village/block question must be removed
+    expect(questions.some((q) => q.variableName === 'village_and_block' || q.id === 'sdw_a_q2')).toBe(false);
+    // No Devanagari inside English titles/labels/options/matrix rows/cols
+    const hasDevanagari = (s: string) => /[\u0900-\u097F]/.test(s);
+    for (const s of sections) {
+      expect(hasDevanagari(s.title)).toBe(false);
+      expect(hasDevanagari(s.titleHi || '')).toBe(true);
+      expect(s.title).not.toBe(s.titleHi);
+    }
+    for (const q of questions) {
+      expect(hasDevanagari(q.label)).toBe(false);
+      expect(hasDevanagari(q.labelHi || '')).toBe(true);
+      expect(q.label).not.toBe(q.labelHi);
+      for (const o of [...(q.options || []), ...(q.matrixRows || []), ...(q.matrixCols || [])]) {
+        expect(hasDevanagari(o.label)).toBe(false);
+        expect(hasDevanagari(o.labelHi || '')).toBe(true);
+        expect(o.label).not.toBe(o.labelHi);
+      }
+    }
+    // formatLabel guards against identical duplicates
+    expect(formatLabel('Age', 'उम्र', 'both')).toBe('Age / उम्र');
+    expect(formatLabel('उम्र', 'उम्र', 'both')).toBe('उम्र');
     // Every variable name must be unique
     const vars = questions.map((q) => q.variableName);
     expect(new Set(vars).size).toBe(vars.length);

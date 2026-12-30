@@ -875,7 +875,11 @@ export const FieldCollectionView: React.FC = () => {
           {q.unit && <span className="ml-1.5 text-xs font-mono text-slate-500">({q.unit})</span>}
           {q.required && <span className="ml-1 text-red-500">*</span>}
         </label>
-        {q.description && <p className="text-xs text-slate-500">{q.description}</p>}
+        {q.description && (
+          <p className="text-xs text-slate-500">
+            {formatLabel(q.description, q.descriptionHi, settings.language)}
+          </p>
+        )}
 
         {q.type === 'short_text' && (
           <input
@@ -1156,7 +1160,7 @@ export const FieldCollectionView: React.FC = () => {
               <thead>
                 <tr>
                   <th className="ka-th">Item</th>
-                  {q.matrixCols.map((c) => <th key={c.code} className="ka-th text-center">{c.label}</th>)}
+                  {q.matrixCols.map((c) => <th key={c.code} className="ka-th text-center">{formatLabel(c.label, c.labelHi, settings.language)}</th>)}
                 </tr>
               </thead>
               <tbody>
@@ -1164,7 +1168,7 @@ export const FieldCollectionView: React.FC = () => {
                   const obj = (typeof val === 'object' && val !== null && !Array.isArray(val) ? val : {}) as Record<string, string>;
                   return (
                     <tr key={row.code}>
-                      <td className="ka-td font-medium">{row.label}</td>
+                      <td className="ka-td font-medium">{formatLabel(row.label, row.labelHi, settings.language)}</td>
                       {q.matrixCols!.map((col) => {
                         const checked = obj[row.code] === col.code;
                         return (
@@ -1187,7 +1191,7 @@ export const FieldCollectionView: React.FC = () => {
                                   : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-500'
                               }`}
                             >
-                              {checked ? '✓ ' : ''}{col.label}
+                              {checked ? '✓ ' : ''}{formatLabel(col.label, col.labelHi, settings.language)}
                             </button>
                           </td>
                         );
@@ -1213,7 +1217,7 @@ export const FieldCollectionView: React.FC = () => {
                 const opt = q.options!.find((o) => o.code === code);
                 return (
                   <div key={code} className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-xs">
-                    <span><strong className="font-mono text-brand-700 mr-2">#{idx + 1}</strong> {opt?.label || code}</span>
+                    <span><strong className="font-mono text-brand-700 mr-2">#{idx + 1}</strong> {opt ? formatLabel(opt.label, opt.labelHi, settings.language) : code}</span>
                     <div className="flex gap-1">
                       <button type="button" className="ka-btn-ghost p-1" disabled={idx === 0} onClick={() => swap(idx, idx - 1)}><ArrowUp className="w-3 h-3" /></button>
                       <button type="button" className="ka-btn-ghost p-1" disabled={idx === order.length - 1} onClick={() => swap(idx, idx + 1)}><ArrowDown className="w-3 h-3" /></button>
