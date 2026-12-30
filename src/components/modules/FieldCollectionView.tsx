@@ -34,6 +34,7 @@ import {
   evaluateCondition,
   evaluateFormula,
   formatLabel,
+  getNextSequenceNumber,
   normalizeMultiChoiceArray,
   selectSingleChoice,
   toggleMultipleChoice,
@@ -157,6 +158,8 @@ export const FieldCollectionView: React.FC = () => {
   const [livestockRecords, setLivestockRecords] = useState<LivestockRecord[]>([]);
   const [individualAnimals, setIndividualAnimals] = useState<IndividualAnimalRecord[]>([]);
   const [isDirty, setIsDirty] = useState(false);
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   const [submittedBanner, setSubmittedBanner] = useState<string | null>(null);
 
@@ -184,11 +187,12 @@ export const FieldCollectionView: React.FC = () => {
     []
   ) || [];
 
-  const existingResponses = useLiveQuery(
+  const existingResponsesRaw = useLiveQuery(
     () => (activeProject ? db.responses.where('projectId').equals(activeProject.id).toArray() : []),
-    [activeProject?.id],
-    []
-  ) || [];
+    [activeProject?.id]
+  );
+  const existingResponsesLoaded = existingResponsesRaw !== undefined;
+  const existingResponses = existingResponsesRaw || [];
 
   const activeFormId = selectedFormId || activeProject?.activeQuestionnaireId || projectForms[0]?.id || '';
   const activeForm = projectForms.find((q) => q.id === activeFormId) || null;
@@ -215,6 +219,7 @@ export const FieldCollectionView: React.FC = () => {
       const raw = sessionStorage.getItem(draftStorageKey);
       if (!raw) return;
       const saved = JSON.parse(raw) as {
+        savedRecordId?: string | null;
         selectedFormId?: string;
         surveyId?: string;
         respondentId?: string;
@@ -232,6 +237,7 @@ export const FieldCollectionView: React.FC = () => {
         currentSectionIdx?: number;
         currentQIdx?: number;
       };
+      if (saved.savedRecordId) setSavedRecordId(saved.savedRecordId);
       if (saved.selectedFormId) setSelectedFormId(saved.selectedFormId);
       if (saved.surveyId) setSurveyId(saved.surveyId);
       if (saved.respondentId) setRespondentId(saved.respondentId);
@@ -261,6 +267,7 @@ export const FieldCollectionView: React.FC = () => {
       sessionStorage.setItem(
         draftStorageKey,
         JSON.stringify({
+          savedRecordId,
           selectedFormId,
           surveyId,
           respondentId,
@@ -286,6 +293,7 @@ export const FieldCollectionView: React.FC = () => {
     draftStorageKey,
     editingResponseId,
     isDirty,
+    savedRecordId,
     selectedFormId,
     surveyId,
     respondentId,
@@ -304,9 +312,21 @@ export const FieldCollectionView: React.FC = () => {
     currentQIdx,
   ]);
 
-  const resetNewSurvey = () => {
-    const seq = existingResponses.length + 1;
+  const resetNewSurvey = (extraUsedIds?: { surveyId?: string; respondentId?: string; householdId?: string }) => {
     const prefix = activeProject?.code || 'SV';
+    const svSeq = getNextSequenceNumber([
+      ...existingResponses.map((r) => r.surveyId),
+      ...(extraUsedIds?.surveyId ? [extraUsedIds.surveyId] : []),
+    ]);
+    const rpSeq = getNextSequenceNumber([
+      ...existingResponses.map((r) => r.respondentId),
+      ...(extraUsedIds?.respondentId ? [extraUsedIds.respondentId] : []),
+    ]);
+    const hhSeq = getNextSequenceNumber([
+      ...existingResponses.map((r) => r.householdId || ''),
+      ...(extraUsedIds?.householdId ? [extraUsedIds.householdId] : []),
+    ]);
+    const seq = Math.max(svSeq, rpSeq, hhSeq);
     if (draftStorageKey) {
       try {
         sessionStorage.removeItem(draftStorageKey);
@@ -315,6 +335,7 @@ export const FieldCollectionView: React.FC = () => {
       }
     }
     setEditingResponseId(null);
+    setSavedRecordId(null);
     setSurveyId(`${prefix}-SV-${String(seq).padStart(4, '0')}`);
     setRespondentId(`RP-${String(seq).padStart(4, '0')}`);
     setHouseholdId(`HH-${String(seq).padStart(4, '0')}`);
@@ -336,18 +357,19 @@ export const FieldCollectionView: React.FC = () => {
     setStartedAt(new Date().toISOString());
   };
 
-  // Initialize IDs on first project load or when exiting edit mode
+  // Initialize IDs on first project load or when exiting edit mode (wait until IndexedDB finishes loading so sequence numbers never reset to 0001)
   useEffect(() => {
-    if (activeProject && !editingResponseId && !surveyId) {
+    if (activeProject && existingResponsesLoaded && !editingResponseId && !surveyId) {
       const hasDraft = draftStorageKey && sessionStorage.getItem(draftStorageKey);
       if (!hasDraft) resetNewSurvey();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeProject?.id, editingResponseId]);
+  }, [activeProject?.id, existingResponsesLoaded, editingResponseId]);
 
   // Populate form AND relational livestock records when editing an existing record
   useEffect(() => {
     if (editingRecord) {
+      setSavedRecordId(editingRecord.id);
       setSelectedFormId(editingRecord.questionnaireId);
       setSurveyId(editingRecord.surveyId);
       setRespondentId(editingRecord.respondentId);
@@ -443,12 +465,13 @@ export const FieldCollectionView: React.FC = () => {
   }, [visibleQuestions, computedAnswers, repeatingData]);
 
   // Live duplicate check
+  const activeRecordId = editingResponseId || savedRecordId;
   const isDuplicateRespId = useMemo(() => {
     if (!respondentId.trim()) return false;
     return existingResponses.some(
-      (r) => r.id !== editingResponseId && r.respondentId.trim().toLowerCase() === respondentId.trim().toLowerCase()
+      (r) => r.id !== activeRecordId && r.respondentId.trim().toLowerCase() === respondentId.trim().toLowerCase()
     );
-  }, [existingResponses, respondentId, editingResponseId]);
+  }, [existingResponses, respondentId, activeRecordId]);
 
   if (!activeProject) {
     return <NoProjectBanner onGoProjects={() => setNav('projects')} />;
@@ -539,6 +562,7 @@ export const FieldCollectionView: React.FC = () => {
   };
 
   const persistSurvey = async (status: SurveyResponse['status'], resetAfter = false) => {
+    if (isSaving) return;
     if (status !== 'draft') {
       const errs: Record<string, string> = {};
       for (const q of visibleQuestions) {
@@ -564,109 +588,111 @@ export const FieldCollectionView: React.FC = () => {
       }
     }
 
-    const now = new Date().toISOString();
-    const durationSec = Math.max(1, Math.round((Date.now() - new Date(startedAt).getTime()) / 1000));
-    const geoPath = buildGeoPath();
-    const primaryLvl = levels.find((l) => l.isPrimaryUnit) || levels[levels.length - 1];
-    const primaryUnitId = primaryLvl ? selectedGeoIds[primaryLvl.id] : Object.values(selectedGeoIds)[0];
-
-    const recordId = editingRecord?.id || generateId('resp');
-    const finalSurveyId = surveyId.trim() || `${activeProject.code}-SV-${Date.now().toString().slice(-4)}`;
-    const finalRespondentId = respondentId.trim() || `RP-${Date.now().toString().slice(-4)}`;
-    const finalHouseholdId = householdId.trim() || finalSurveyId;
-
-    // Bind full relational IDs onto every livestock record & individual animal row
-    const linkedLivestock: LivestockRecord[] = livestockRecords.map((lr) => ({
-      ...lr,
-      projectId: activeProject.id,
-      responseId: recordId,
-      surveyId: finalSurveyId,
-      householdId: finalHouseholdId,
-      respondentId: finalRespondentId,
-      blockId: geoPath.block?.unitId,
-      blockCode: geoPath.block?.code,
-      blockName: geoPath.block?.name,
-      villageId: geoPath.village?.unitId,
-      villageCode: geoPath.village?.code,
-      villageName: geoPath.village?.name,
-      updatedAt: now,
-    }));
-    const linkedIndividuals: IndividualAnimalRecord[] = individualAnimals.map((a) => ({
-      ...a,
-      projectId: activeProject.id,
-      responseId: recordId,
-      surveyId: finalSurveyId,
-      householdId: finalHouseholdId,
-      respondentId: finalRespondentId,
-      blockId: geoPath.block?.unitId,
-      blockName: geoPath.block?.name,
-      villageId: geoPath.village?.unitId,
-      villageName: geoPath.village?.name,
-      updatedAt: now,
-    }));
-
-    const liveSummary = computeLivestockSummary(linkedLivestock, livestockCountingMethod, undefined, linkedIndividuals);
-    const mergedAnswers: Record<string, unknown> = { ...computedAnswers };
-    if (linkedLivestock.length > 0 || mergedAnswers.owns_livestock === 'Yes') {
-      mergedAnswers.livestock_counting_method = livestockCountingMethod;
-      if (linkedLivestock.length > 0) {
-        mergedAnswers.total_livestock = liveSummary.totalLivestock;
-      }
-    }
-
-    const mergedRepeating: Record<string, Array<Record<string, unknown>>> = { ...repeatingData };
-    if (linkedLivestock.length > 0) {
-      mergedRepeating.Livestock_Records = linkedLivestock.map((lr) => ({
-        id: lr.id,
-        animal_type: lr.categoryCode,
-        categoryCode: lr.categoryCode,
-        categoryName: lr.categoryName,
-        count: lr.totalCount,
-        totalCount: lr.totalCount,
-        maleCount: lr.maleCount,
-        femaleCount: lr.femaleCount,
-        indigenousCount: lr.indigenousCount,
-        crossbredCount: lr.crossbredCount,
-        breed: lr.indigenousBreed || lr.crossbredBreed || '',
-        purpose: lr.purposeText || (lr.purpose || []).join(', '),
-        daily_milk_liters: lr.dailyMilkLiters ?? 0,
-      }));
-    }
-
-    const record: SurveyResponse = {
-      id: recordId,
-      projectId: activeProject.id,
-      surveyId: finalSurveyId,
-      respondentId: finalRespondentId,
-      householdId: finalHouseholdId,
-      questionnaireId: activeForm.id,
-      questionnaireVersionId: formVersion.id,
-      versionNumber: formVersion.versionNumber,
-      geoPath,
-      primaryGeoUnitId: primaryUnitId,
-      surveyDate: editingRecord?.surveyDate || now.slice(0, 10),
-      surveyTime: editingRecord?.surveyTime || now.slice(11, 16),
-      startedAt,
-      submittedAt: status === 'draft' ? undefined : now,
-      durationSeconds: editingRecord?.durationSeconds ?? durationSec,
-      investigatorId: editingRecord?.investigatorId || currentUser?.id || 'local',
-      investigatorName: editingRecord?.investigatorName || currentUser?.name || 'Lead Researcher',
-      createdBy: editingRecord?.createdBy || currentUser?.id || 'local',
-      lat: lat !== '' && Number.isFinite(Number(lat)) ? Number(lat) : undefined,
-      lng: lng !== '' && Number.isFinite(Number(lng)) ? Number(lng) : undefined,
-      accuracy,
-      locationSource: lat !== '' ? (accuracy ? 'gps' : 'manual') : undefined,
-      answers: mergedAnswers,
-      cleanedOverrides: editingRecord?.cleanedOverrides,
-      repeatingData: mergedRepeating,
-      attachments,
-      status,
-      syncStatus: 'pending',
-      syncVersion: (editingRecord?.syncVersion || 0) + 1,
-      updatedAt: now,
-    };
-
+    setIsSaving(true);
     try {
+      const now = new Date().toISOString();
+      const durationSec = Math.max(1, Math.round((Date.now() - new Date(startedAt).getTime()) / 1000));
+      const geoPath = buildGeoPath();
+      const primaryLvl = levels.find((l) => l.isPrimaryUnit) || levels[levels.length - 1];
+      const primaryUnitId = primaryLvl ? selectedGeoIds[primaryLvl.id] : Object.values(selectedGeoIds)[0];
+
+      const recordId = editingRecord?.id || savedRecordId || generateId('resp');
+      const finalSurveyId = surveyId.trim() || `${activeProject.code}-SV-${Date.now().toString().slice(-4)}`;
+      const finalRespondentId = respondentId.trim() || `RP-${Date.now().toString().slice(-4)}`;
+      const finalHouseholdId = householdId.trim() || finalSurveyId;
+
+      // Bind full relational IDs onto every livestock record & individual animal row
+      const linkedLivestock: LivestockRecord[] = livestockRecords.map((lr) => ({
+        ...lr,
+        projectId: activeProject.id,
+        responseId: recordId,
+        surveyId: finalSurveyId,
+        householdId: finalHouseholdId,
+        respondentId: finalRespondentId,
+        blockId: geoPath.block?.unitId,
+        blockCode: geoPath.block?.code,
+        blockName: geoPath.block?.name,
+        villageId: geoPath.village?.unitId,
+        villageCode: geoPath.village?.code,
+        villageName: geoPath.village?.name,
+        updatedAt: now,
+      }));
+      const linkedIndividuals: IndividualAnimalRecord[] = individualAnimals.map((a) => ({
+        ...a,
+        projectId: activeProject.id,
+        responseId: recordId,
+        surveyId: finalSurveyId,
+        householdId: finalHouseholdId,
+        respondentId: finalRespondentId,
+        blockId: geoPath.block?.unitId,
+        blockName: geoPath.block?.name,
+        villageId: geoPath.village?.unitId,
+        villageName: geoPath.village?.name,
+        updatedAt: now,
+      }));
+
+      const liveSummary = computeLivestockSummary(linkedLivestock, livestockCountingMethod, undefined, linkedIndividuals);
+      const mergedAnswers: Record<string, unknown> = { ...computedAnswers };
+      if (linkedLivestock.length > 0 || mergedAnswers.owns_livestock === 'Yes') {
+        mergedAnswers.livestock_counting_method = livestockCountingMethod;
+        if (linkedLivestock.length > 0) {
+          mergedAnswers.total_livestock = liveSummary.totalLivestock;
+        }
+      }
+
+      const mergedRepeating: Record<string, Array<Record<string, unknown>>> = { ...repeatingData };
+      if (linkedLivestock.length > 0) {
+        mergedRepeating.Livestock_Records = linkedLivestock.map((lr) => ({
+          id: lr.id,
+          animal_type: lr.categoryCode,
+          categoryCode: lr.categoryCode,
+          categoryName: lr.categoryName,
+          count: lr.totalCount,
+          totalCount: lr.totalCount,
+          maleCount: lr.maleCount,
+          femaleCount: lr.femaleCount,
+          indigenousCount: lr.indigenousCount,
+          crossbredCount: lr.crossbredCount,
+          breed: lr.indigenousBreed || lr.crossbredBreed || '',
+          purpose: lr.purposeText || (lr.purpose || []).join(', '),
+          daily_milk_liters: lr.dailyMilkLiters ?? 0,
+        }));
+      }
+
+      const existingMatch = editingRecord || existingResponses.find((r) => r.id === recordId);
+      const record: SurveyResponse = {
+        id: recordId,
+        projectId: activeProject.id,
+        surveyId: finalSurveyId,
+        respondentId: finalRespondentId,
+        householdId: finalHouseholdId,
+        questionnaireId: activeForm.id,
+        questionnaireVersionId: formVersion.id,
+        versionNumber: formVersion.versionNumber,
+        geoPath,
+        primaryGeoUnitId: primaryUnitId,
+        surveyDate: existingMatch?.surveyDate || now.slice(0, 10),
+        surveyTime: existingMatch?.surveyTime || now.slice(11, 16),
+        startedAt,
+        submittedAt: status === 'draft' ? undefined : now,
+        durationSeconds: existingMatch?.durationSeconds ?? durationSec,
+        investigatorId: existingMatch?.investigatorId || currentUser?.id || 'local',
+        investigatorName: existingMatch?.investigatorName || currentUser?.name || 'Lead Researcher',
+        createdBy: existingMatch?.createdBy || currentUser?.id || 'local',
+        lat: lat !== '' && Number.isFinite(Number(lat)) ? Number(lat) : undefined,
+        lng: lng !== '' && Number.isFinite(Number(lng)) ? Number(lng) : undefined,
+        accuracy,
+        locationSource: lat !== '' ? (accuracy ? 'gps' : 'manual') : undefined,
+        answers: mergedAnswers,
+        cleanedOverrides: existingMatch?.cleanedOverrides,
+        repeatingData: mergedRepeating,
+        attachments,
+        status,
+        syncStatus: 'pending',
+        syncVersion: (existingMatch?.syncVersion || 0) + 1,
+        updatedAt: now,
+      };
+
       await saveResponseAtomically(record, linkedLivestock, linkedIndividuals);
       await queueSyncChange(activeProject.id, 'response', record.id, 'upsert', record);
       await logAudit({
@@ -674,24 +700,31 @@ export const FieldCollectionView: React.FC = () => {
         responseId: record.id,
         userId: currentUser?.id || 'local',
         userName: currentUser?.name || 'Researcher',
-        action: editingRecord ? 'UPDATE_RESPONSE' : status === 'draft' ? 'SAVE_DRAFT' : 'SUBMIT_RESPONSE',
+        action: existingMatch ? 'UPDATE_RESPONSE' : status === 'draft' ? 'SAVE_DRAFT' : 'SUBMIT_RESPONSE',
         note: `Survey ${record.surveyId} saved (${status}) on form v${formVersion.versionNumber}.0 with ${linkedLivestock.length} livestock category record(s)`,
       });
 
+      setSavedRecordId(record.id);
       setIsDirty(false);
       setValidationErrors({});
       if (status === 'draft') {
-        notify(`Draft ${record.surveyId} saved permanently to IndexedDB.`, 'success');
+        notify(`Draft ${record.respondentId} (${record.surveyId}) saved offline — clicking Save/Submit again updates this same record.`, 'success');
       } else {
-        setSubmittedBanner(`Survey ${record.surveyId} submitted & persisted locally (${isOnline ? 'queued for sync' : 'offline mode'}).`);
-        notify(`Survey ${record.surveyId} submitted successfully!`, 'success');
+        setSubmittedBanner(`Respondent ${record.respondentId} (${record.surveyId}) saved & submitted (${isOnline ? 'queued for sync' : 'offline mode'}).`);
+        notify(`Respondent ${record.respondentId} saved & submitted successfully!`, 'success');
         if (resetAfter) {
-          resetNewSurvey();
+          resetNewSurvey({
+            surveyId: record.surveyId,
+            respondentId: record.respondentId,
+            householdId: record.householdId,
+          });
         }
       }
     } catch (err) {
       console.error('Failed to save survey response:', err);
       notify(`ERROR saving survey: ${(err as Error).message}. Data kept in form — do NOT close.`, 'error');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -1261,7 +1294,7 @@ export const FieldCollectionView: React.FC = () => {
               {layout === 'section' ? <Smartphone className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
               {layout === 'section' ? 'One Question View' : 'Section Form View'}
             </button>
-            <button type="button" className="ka-btn-secondary text-xs py-1.5" onClick={resetNewSurvey}>
+            <button type="button" className="ka-btn-secondary text-xs py-1.5" onClick={() => resetNewSurvey()}>
               New Blank Record
             </button>
           </>
@@ -1300,8 +1333,16 @@ export const FieldCollectionView: React.FC = () => {
             <label className="ka-label">Respondent ID</label>
             <input className="ka-input font-mono text-xs" value={respondentId} onChange={(e) => setRespondentId(e.target.value)} />
             {isDuplicateRespId && (
-              <p className="text-[11px] text-amber-700 flex items-center gap-1 mt-1">
-                <AlertTriangle className="w-3 h-3" /> Duplicate Respondent ID detected!
+              <p className="text-[11px] text-amber-700 flex flex-wrap items-center gap-1.5 mt-1">
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>Duplicate Respondent ID detected!</span>
+                <button
+                  type="button"
+                  className="underline font-semibold hover:text-amber-900"
+                  onClick={() => setNav('respondents')}
+                >
+                  View / Delete Duplicates
+                </button>
               </p>
             )}
           </div>
@@ -1433,17 +1474,34 @@ export const FieldCollectionView: React.FC = () => {
         )}
       </div>
 
-      {/* Action Footer */}
+      {/* Combined Save & Submit Action Bar */}
       <div className="ka-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <button type="button" className="ka-btn-secondary" onClick={() => persistSurvey('draft', false)}>
-          <Save className="w-4 h-4" /> Save Draft (Offline)
-        </button>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="ka-btn-secondary" onClick={() => persistSurvey('submitted', false)}>
-            Save & Continue
+        <div className="text-xs text-slate-500 dark:text-slate-400">
+          {savedRecordId ? (
+            <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Saved: <span className="font-mono">{respondentId}</span> (re-saving updates this same record — no duplicates)
+            </span>
+          ) : (
+            <span>Save & Submit updates the same respondent safely without creating duplicate entries.</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+          <button
+            type="button"
+            disabled={isSaving}
+            className="ka-btn-secondary flex-1 sm:flex-initial justify-center"
+            onClick={() => persistSurvey('draft', false)}
+          >
+            <Save className="w-4 h-4" /> {isSaving ? 'Saving…' : 'Save Draft / सेव'}
           </button>
-          <button type="button" className="ka-btn-primary" onClick={() => persistSurvey('submitted', true)}>
-            <Send className="w-4 h-4" /> Submit Survey
+          <button
+            type="button"
+            disabled={isSaving}
+            className="ka-btn-primary flex-1 sm:flex-initial justify-center"
+            onClick={() => persistSurvey('submitted', true)}
+          >
+            <Send className="w-4 h-4" /> {isSaving ? 'Submitting…' : 'Save & Submit / सेव और सबमिट'}
           </button>
         </div>
       </div>

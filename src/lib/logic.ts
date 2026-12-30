@@ -366,3 +366,132 @@ export function selectSingleChoice(
   if (prev === code && allowDeselect) return '';
   return code;
 }
+
+/**
+ * Computes the next unused positive sequence number from existing formatted IDs
+ * (e.g., ["RP-0001", "RP-0003"] -> 4), avoiding collisions after records are deleted.
+ */
+export function getNextSequenceNumber(existingIds: string[]): number {
+  let maxSeq = 0;
+  for (const raw of existingIds) {
+    const m = String(raw || '').trim().match(/(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return maxSeq + 1;
+}
+
+export interface DuplicateRespondentGroup {
+  normalizedId: string;
+  displayRespondentId: string;
+  records: Array<{
+    id: string;
+    surveyId: string;
+    respondentId: string;
+    status: string;
+    updatedAt?: string;
+    answeredCount: number;
+    isRecommendedKeep: boolean;
+  }>;
+  keepId: string;
+  extraIds: string[];
+}
+
+const STATUS_PRIORITY: Record<string, number> = {
+  approved: 5,
+  under_review: 4,
+  submitted: 3,
+  returned: 2,
+  draft: 1,
+};
+
+function countFilledAnswers(answers?: Record<string, unknown>): number {
+  if (!answers) return 0;
+  let count = 0;
+  for (const v of Object.values(answers)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    count++;
+  }
+  return count;
+}
+
+/**
+ * Groups responses sharing the same normalized respondentId (case-insensitive, trimmed).
+ * Recommends keeping the highest-status, most-complete, newest record per duplicate respondent.
+ */
+export function findDuplicateRespondentGroups<
+  T extends {
+    id: string;
+    surveyId: string;
+    respondentId: string;
+    status: string;
+    updatedAt?: string;
+    answers?: Record<string, unknown>;
+  }
+>(responses: T[]): {
+  groups: DuplicateRespondentGroup[];
+  duplicateRecordIds: Set<string>;
+  recommendedKeepIds: Set<string>;
+  extraDuplicateIds: string[];
+  duplicateIdCount: number;
+} {
+  const buckets = new Map<string, T[]>();
+  for (const r of responses) {
+    const norm = String(r.respondentId || '').trim().toLowerCase();
+    if (!norm) continue;
+    const list = buckets.get(norm);
+    if (list) list.push(r);
+    else buckets.set(norm, [r]);
+  }
+
+  const groups: DuplicateRespondentGroup[] = [];
+  const duplicateRecordIds = new Set<string>();
+  const recommendedKeepIds = new Set<string>();
+  const extraDuplicateIds: string[] = [];
+
+  for (const [normalizedId, list] of buckets.entries()) {
+    if (list.length < 2) continue;
+    const scored = [...list].sort((a, b) => {
+      const pa = STATUS_PRIORITY[a.status] || 0;
+      const pb = STATUS_PRIORITY[b.status] || 0;
+      if (pb !== pa) return pb - pa;
+      const fa = countFilledAnswers(a.answers);
+      const fb = countFilledAnswers(b.answers);
+      if (fb !== fa) return fb - fa;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+
+    const keepId = scored[0].id;
+    recommendedKeepIds.add(keepId);
+    const extraIds = scored.slice(1).map((r) => r.id);
+    extraDuplicateIds.push(...extraIds);
+    for (const r of scored) duplicateRecordIds.add(r.id);
+
+    groups.push({
+      normalizedId,
+      displayRespondentId: scored[0].respondentId,
+      keepId,
+      extraIds,
+      records: scored.map((r) => ({
+        id: r.id,
+        surveyId: r.surveyId,
+        respondentId: r.respondentId,
+        status: r.status,
+        updatedAt: r.updatedAt,
+        answeredCount: countFilledAnswers(r.answers),
+        isRecommendedKeep: r.id === keepId,
+      })),
+    });
+  }
+
+  return {
+    groups,
+    duplicateRecordIds,
+    recommendedKeepIds,
+    extraDuplicateIds,
+    duplicateIdCount: groups.length,
+  };
+}

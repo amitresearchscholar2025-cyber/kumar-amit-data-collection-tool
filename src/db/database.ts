@@ -375,6 +375,68 @@ export async function saveResponseAtomically(
   void syncRecoveryMirrorFromDB();
 }
 
+/**
+ * Atomically deletes one or more survey responses along with their linked relational child records
+ * (livestockRows, individualAnimals, attachments, qualityIssues) without affecting any other records.
+ */
+export async function deleteResponsesAtomically(
+  ids: string[],
+  projectId: string,
+  actor?: { id: string; name: string },
+  reason = 'Manual deletion'
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const existingRecords = (await db.responses.bulkGet(uniqueIds)).filter(
+    (r): r is SurveyResponse => Boolean(r && r.projectId === projectId)
+  );
+  if (existingRecords.length === 0) return 0;
+
+  const deleteIds = existingRecords.map((r) => r.id);
+  const cfg = await db.syncConfig.get('default');
+
+  await db.transaction(
+    'rw',
+    [db.responses, db.livestockRecords, db.individualAnimals, db.attachments, db.qualityIssues, db.syncQueue],
+    async () => {
+      for (const id of deleteIds) {
+        await db.livestockRecords.where('responseId').equals(id).delete();
+        await db.individualAnimals.where('responseId').equals(id).delete();
+        await db.attachments.where('responseId').equals(id).delete();
+        await db.qualityIssues.where('responseId').equals(id).delete();
+        await db.responses.delete(id);
+
+        if (!cfg?.enabled) {
+          // Ensure a deleted local-only response is never uploaded later if cloud sync is enabled.
+          await db.syncQueue
+            .where('entityId')
+            .equals(id)
+            .and((q) => q.operation === 'upsert')
+            .delete();
+        }
+      }
+    }
+  );
+
+  for (const r of existingRecords) {
+    if (cfg?.enabled) {
+      await queueSyncChange(projectId, 'response', r.id, 'delete', { id: r.id, surveyId: r.surveyId });
+    }
+    await logAudit({
+      projectId,
+      responseId: r.id,
+      userId: actor?.id || 'local',
+      userName: actor?.name || 'Researcher',
+      action: 'DELETE_RESPONSE',
+      note: `${reason}: deleted ${r.surveyId} (Respondent: ${r.respondentId}, status: ${r.status})`,
+    });
+  }
+
+  void syncRecoveryMirrorFromDB();
+  return existingRecords.length;
+}
+
 export async function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): Promise<void> {
   try {
     await db.auditLogs.put({

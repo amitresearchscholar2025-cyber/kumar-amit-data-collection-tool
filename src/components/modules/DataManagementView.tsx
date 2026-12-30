@@ -11,7 +11,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { db, logAudit } from '../../db/database';
+import { db, deleteResponsesAtomically, logAudit } from '../../db/database';
 import { useApp } from '../../context/AppContext';
 import type { RecordStatus, SurveyResponse } from '../../types';
 import { downloadExcelWorkbook } from '../../lib/excelExport';
@@ -468,15 +468,12 @@ export const DataManagementView: React.FC = () => {
         confirmLabel="Delete Record"
         onConfirm={async () => {
           if (deleteTarget) {
-            await db.responses.delete(deleteTarget.id);
-            await logAudit({
-              projectId: activeProject.id,
-              responseId: deleteTarget.id,
-              userId: currentUser?.id || 'local',
-              userName: currentUser?.name || 'Researcher',
-              action: 'DELETE_RESPONSE',
-              note: `Deleted survey ${deleteTarget.surveyId}`,
-            });
+            await deleteResponsesAtomically(
+              [deleteTarget.id],
+              activeProject.id,
+              { id: currentUser?.id || 'local', name: currentUser?.name || 'Researcher' },
+              'Deleted from Data Management'
+            );
             notify(`Deleted ${deleteTarget.surveyId}.`, 'info');
           }
           setDeleteTarget(null);

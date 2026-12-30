@@ -957,6 +957,31 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(questions.find((q) => q.variableName === 'cow_total_count')?.formula).toContain('cow_indigenous_count');
     expect(questions.find((q) => q.variableName === 'total_milch_animals')?.formula).toContain('buffalo_count');
   });
+
+  it('prevents respondent ID collisions after deletions and groups duplicate respondents cleanly keeping the best record', async () => {
+    const { getNextSequenceNumber, findDuplicateRespondentGroups } = await import('../lib/logic');
+
+    // Gap-safe sequence numbers (deleting RP-0002 must not regenerate RP-0003!)
+    expect(getNextSequenceNumber([])).toBe(1);
+    expect(getNextSequenceNumber(['RP-0001', 'RP-0003'])).toBe(4);
+    expect(getNextSequenceNumber(['SIT-SV-0010', 'SIT-SV-0007', 'manual'])).toBe(11);
+
+    // Duplicate respondent grouping (case-insensitive, trimmed)
+    const sample = [
+      { id: 'r1', surveyId: 'SV-0001', respondentId: 'RP-0001', status: 'draft', updatedAt: '2026-12-30T10:00:00Z', answers: { name: 'A' } },
+      { id: 'r2', surveyId: 'SV-0002', respondentId: ' rp-0001 ', status: 'submitted', updatedAt: '2026-12-30T10:05:00Z', answers: { name: 'A', age: 30 } },
+      { id: 'r3', surveyId: 'SV-0003', respondentId: 'RP-0002', status: 'submitted', updatedAt: '2026-12-30T10:10:00Z', answers: { name: 'B' } },
+      { id: 'r4', surveyId: 'SV-0004', respondentId: 'RP-0002', status: 'approved', updatedAt: '2026-12-30T10:08:00Z', answers: { name: 'B' } },
+      { id: 'r5', surveyId: 'SV-0005', respondentId: 'RP-0003', status: 'submitted', updatedAt: '2026-12-30T10:15:00Z', answers: { name: 'C' } },
+    ];
+    const dup = findDuplicateRespondentGroups(sample);
+    expect(dup.duplicateIdCount).toBe(2);
+    expect(dup.duplicateRecordIds.size).toBe(4);
+    expect(dup.recommendedKeepIds.has('r2')).toBe(true); // submitted beats draft
+    expect(dup.recommendedKeepIds.has('r4')).toBe(true); // approved beats submitted
+    expect(dup.extraDuplicateIds.sort()).toEqual(['r1', 'r3']);
+    expect(dup.duplicateRecordIds.has('r5')).toBe(false); // unique untouched
+  });
 });
 
 
