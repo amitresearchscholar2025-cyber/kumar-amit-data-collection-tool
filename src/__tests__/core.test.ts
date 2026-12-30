@@ -982,6 +982,117 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(dup.extraDuplicateIds.sort()).toEqual(['r1', 'r3']);
     expect(dup.duplicateRecordIds.has('r5')).toBe(false); // unique untouched
   });
+
+  it('computes exact Multiple Response, Ranking (Mean Rank/Borda), Matrix, and Sitapur Women Empowerment Index scores', async () => {
+    const {
+      computeMultipleResponse,
+      computeRankingAnalysis,
+      computeMatrixAnalysis,
+      computeSitapurEmpowermentScores,
+      hasSitapurEmpowermentVars,
+    } = await import('../lib/statistics');
+
+    // 1. Multiple Choice (Multiple Response Set)
+    const mr = computeMultipleResponse(
+      [['A', 'B'], ['A', 'A', 'C'], [], null, ['B']],
+      [
+        { code: 'A', label: 'Fodder shortage' },
+        { code: 'B', label: 'Vet gap' },
+        { code: 'C', label: 'Loan issue' },
+      ]
+    );
+    expect(mr.validRespondents).toBe(3);
+    expect(mr.missingCount).toBe(2);
+    expect(mr.totalSelections).toBe(5);
+    expect(mr.rows[0].code).toBe('A'); // tie 2 vs 2
+    expect(mr.rows.find((r) => r.code === 'A')?.pctOfRespondents).toBe(66.67);
+    expect(mr.rows.find((r) => r.code === 'A')?.pctOfResponses).toBe(40);
+
+    // 2. Ranking (Mean Rank & Borda Score)
+    const rk = computeRankingAnalysis(
+      [
+        ['A', 'B', 'C'],
+        ['A', 'C', 'B'],
+        ['B', 'A', 'C'],
+        [],
+      ],
+      [
+        { code: 'A', label: 'Education' },
+        { code: 'B', label: 'Ration' },
+        { code: 'C', label: 'Health' },
+      ]
+    );
+    expect(rk.validCount).toBe(3);
+    expect(rk.rows[0].code).toBe('A'); // ranked 1st twice, 2nd once -> Borda = 3+3+2 = 8
+    expect(rk.rows[0].overallRank).toBe(1);
+    expect(rk.rows[0].bordaScore).toBe(8);
+    expect(rk.rows[0].meanRank).toBe(1.33);
+    expect(rk.rows[0].rankCounts).toEqual([2, 1, 0]);
+
+    // 3. Matrix (Row × Col)
+    const mx = computeMatrixAnalysis(
+      [
+        { A: 'Yes', B: 'No', C: 'Yes' },
+        { A: 'Yes', B: 'Yes', C: 'No' },
+        { A: 'No', B: 'Yes' },
+      ],
+      [
+        { code: 'A', label: 'Education' },
+        { code: 'B', label: 'Health' },
+        { code: 'C', label: 'Assets' },
+      ],
+      [
+        { code: 'Yes', label: 'Yes' },
+        { code: 'No', label: 'No' },
+      ]
+    );
+    expect(mx.validRecords).toBe(3);
+    expect(mx.rows[0].counts).toEqual({ Yes: 2, No: 1 });
+    expect(mx.rows[0].percentages.Yes).toBe(66.7);
+    expect(mx.rows[2].totalResponses).toBe(2);
+
+    // 4. Sitapur Women Empowerment Index (0–100)
+    expect(hasSitapurEmpowermentVars(['milk_money_receiver', 'bank_single_account', 'shg_or_dairy_member', 'social_respect_change'])).toBe(true);
+    expect(hasSitapurEmpowermentVars(['respondent_age', 'total_land_ha'])).toBe(false);
+
+    const wei = computeSitapurEmpowermentScores([
+      {
+        // High empowerment respondent -> 100/100
+        milk_money_receiver: 'A',
+        bank_single_account: 'Yes',
+        milk_money_dbt: 'Yes',
+        income_spending_decision: 'A',
+        atm_mobile_banking_use: 'A',
+        savings_location: ['A', 'B'],
+        decision_participation_matrix: { A: 'Yes', B: 'Yes', C: 'Yes' },
+        social_respect_change: 'A',
+        shg_or_dairy_member: 'Yes',
+      },
+      {
+        // Low empowerment respondent -> 0/100 (bank='No' skips DBT validly with 0 pts)
+        milk_money_receiver: 'B',
+        bank_single_account: 'No',
+        income_spending_decision: 'B',
+        atm_mobile_banking_use: 'C',
+        savings_location: ['D'],
+        decision_participation_matrix: { A: 'No', B: 'No', C: 'No' },
+        social_respect_change: 'C',
+        shg_or_dairy_member: 'No',
+      },
+      {
+        // Insufficient (<3 answered) -> excluded safely
+        bank_single_account: 'Yes',
+      },
+    ]);
+    expect(wei.scoredCount).toBe(2);
+    expect(wei.excludedInsufficient).toBe(1);
+    expect(wei.scoresByIndex[0]?.score).toBe(100);
+    expect(wei.scoresByIndex[0]?.level).toBe('High');
+    expect(wei.scoresByIndex[1]?.score).toBe(0);
+    expect(wei.scoresByIndex[1]?.level).toBe('Low');
+    expect(wei.scoresByIndex[2]).toBeNull();
+    expect(wei.stats?.mean).toBe(50);
+  });
 });
 
 

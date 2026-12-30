@@ -599,13 +599,16 @@ export function computeLinearRegression(rawX: unknown[], rawY: unknown[]): Regre
 
   const slope = sxy / sxx;
   const intercept = meanY - slope * meanX;
-  const points = xs.map((x, i) => {
-    const predicted = intercept + slope * x;
-    return { x, y: ys[i], predicted: round(predicted, 4), residual: round(ys[i] - predicted, 4) };
-  });
+  const rawPredicted = xs.map((x) => intercept + slope * x);
+  const points = xs.map((x, i) => ({
+    x,
+    y: ys[i],
+    predicted: round(rawPredicted[i], 4),
+    residual: round(ys[i] - rawPredicted[i], 4),
+  }));
 
-  const sse = points.reduce((a, p) => a + (p.y - p.predicted) ** 2, 0);
-  const ssr = syy - sse;
+  const sse = rawPredicted.reduce((a, pred, i) => a + (ys[i] - pred) ** 2, 0);
+  const ssr = Math.max(0, syy - sse);
   const rSquared = ssr / syy;
   const adjRSquared = 1 - ((1 - rSquared) * (n - 1)) / (n - 2);
   const dfResidual = n - 2;
@@ -906,4 +909,440 @@ export function formatPValue(p: number | null | undefined): string {
   if (p < 0.01) return `${p.toFixed(4)} **`;
   if (p < 0.05) return `${p.toFixed(4)} *`;
   return `${p.toFixed(4)} (ns)`;
+}
+
+// ============================================================================
+// MULTIPLE RESPONSE (multiple_choice) ANALYSIS
+// ============================================================================
+export interface MultipleResponseRow {
+  code: string;
+  label: string;
+  count: number;
+  pctOfRespondents: number; // count / validRespondents * 100 (can exceed 100% total)
+  pctOfResponses: number;   // count / totalSelections * 100 (sums to 100%)
+}
+
+export interface MultipleResponseResult {
+  totalRecords: number;
+  validRespondents: number;
+  missingCount: number;
+  totalSelections: number;
+  avgSelectionsPerRespondent: number;
+  rows: MultipleResponseRow[];
+}
+
+export function computeMultipleResponse(
+  rawValues: unknown[],
+  options: Array<{ code: string; label: string }> = []
+): MultipleResponseResult {
+  const labelMap = new Map(options.map((o) => [String(o.code).trim(), o.label]));
+  const counts = new Map<string, number>();
+  for (const o of options) {
+    counts.set(String(o.code).trim(), 0);
+  }
+
+  let validRespondents = 0;
+  let missingCount = 0;
+  let totalSelections = 0;
+
+  for (const v of rawValues) {
+    let arr: string[] = [];
+    if (Array.isArray(v)) {
+      arr = Array.from(new Set(v.map((x) => String(x).trim()).filter(Boolean)));
+    } else if (typeof v === 'string' && v.trim()) {
+      arr = Array.from(new Set(v.split(/[,;]+/).map((x) => x.trim()).filter(Boolean)));
+    }
+    if (arr.length === 0) {
+      missingCount++;
+      continue;
+    }
+    validRespondents++;
+    for (const code of arr) {
+      counts.set(code, (counts.get(code) || 0) + 1);
+      totalSelections++;
+    }
+  }
+
+  const rows: MultipleResponseRow[] = Array.from(counts.entries())
+    .map(([code, count]) => ({
+      code,
+      label: labelMap.get(code) || code,
+      count,
+      pctOfRespondents: validRespondents > 0 ? round((count / validRespondents) * 100, 2) : 0,
+      pctOfResponses: totalSelections > 0 ? round((count / totalSelections) * 100, 2) : 0,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    totalRecords: rawValues.length,
+    validRespondents,
+    missingCount,
+    totalSelections,
+    avgSelectionsPerRespondent: validRespondents > 0 ? round(totalSelections / validRespondents, 2) : 0,
+    rows,
+  };
+}
+
+// ============================================================================
+// RANKING QUESTION ANALYSIS (Mean Rank, Rank Counts & Weighted Borda Score)
+// ============================================================================
+export interface RankingAnalysisRow {
+  code: string;
+  label: string;
+  rankCounts: number[]; // rankCounts[0] = # times ranked 1st, rankCounts[1] = 2nd, ...
+  timesRanked: number;
+  meanRank: number | null; // lower = higher priority
+  bordaScore: number;      // sum of (K - rank + 1)
+  pctOfMaxScore: number;   // bordaScore / (validCount * K) * 100
+  overallRank: number;
+}
+
+export interface RankingAnalysisResult {
+  totalRecords: number;
+  validCount: number;
+  missingCount: number;
+  rankCount: number;
+  rows: RankingAnalysisRow[];
+}
+
+export function computeRankingAnalysis(
+  rawValues: unknown[],
+  options: Array<{ code: string; label: string }>
+): RankingAnalysisResult {
+  const K = options.length;
+  const labelMap = new Map(options.map((o) => [String(o.code).trim(), o.label]));
+  const rankCountsMap = new Map<string, number[]>();
+  const rankSums = new Map<string, number>();
+  const timesMap = new Map<string, number>();
+
+  for (const o of options) {
+    const code = String(o.code).trim();
+    rankCountsMap.set(code, Array(K).fill(0));
+    rankSums.set(code, 0);
+    timesMap.set(code, 0);
+  }
+
+  let validCount = 0;
+  let missingCount = 0;
+
+  for (const v of rawValues) {
+    if (!Array.isArray(v) || v.length === 0) {
+      missingCount++;
+      continue;
+    }
+    const clean = v.map((x) => String(x).trim()).filter((x) => rankCountsMap.has(x));
+    if (clean.length === 0) {
+      missingCount++;
+      continue;
+    }
+    validCount++;
+    clean.forEach((code, idx) => {
+      if (idx >= K) return;
+      const arr = rankCountsMap.get(code)!;
+      arr[idx] += 1;
+      rankSums.set(code, (rankSums.get(code) || 0) + (idx + 1));
+      timesMap.set(code, (timesMap.get(code) || 0) + 1);
+    });
+  }
+
+  const maxPossible = validCount * K;
+  const rows: RankingAnalysisRow[] = options.map((o) => {
+    const code = String(o.code).trim();
+    const rankCounts = rankCountsMap.get(code) || Array(K).fill(0);
+    const timesRanked = timesMap.get(code) || 0;
+    const bordaScore = rankCounts.reduce((acc, cnt, idx) => acc + cnt * (K - idx), 0);
+    const meanRank = timesRanked > 0 ? round((rankSums.get(code) || 0) / timesRanked, 2) : null;
+    const pctOfMaxScore = maxPossible > 0 ? round((bordaScore / maxPossible) * 100, 1) : 0;
+    return {
+      code,
+      label: labelMap.get(code) || code,
+      rankCounts,
+      timesRanked,
+      meanRank,
+      bordaScore,
+      pctOfMaxScore,
+      overallRank: 0,
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (b.bordaScore !== a.bordaScore) return b.bordaScore - a.bordaScore;
+    if (a.meanRank === null) return 1;
+    if (b.meanRank === null) return -1;
+    return a.meanRank - b.meanRank;
+  });
+  rows.forEach((r, idx) => {
+    r.overallRank = idx + 1;
+  });
+
+  return {
+    totalRecords: rawValues.length,
+    validCount,
+    missingCount,
+    rankCount: K,
+    rows,
+  };
+}
+
+// ============================================================================
+// MATRIX / GRID ANALYSIS (Row × Column Frequency & Percentage)
+// ============================================================================
+export interface MatrixAnalysisRow {
+  rowCode: string;
+  rowLabel: string;
+  totalResponses: number;
+  counts: Record<string, number>;
+  percentages: Record<string, number>;
+}
+
+export interface MatrixAnalysisResult {
+  totalRecords: number;
+  validRecords: number;
+  cols: Array<{ code: string; label: string }>;
+  rows: MatrixAnalysisRow[];
+}
+
+export function computeMatrixAnalysis(
+  rawValues: unknown[],
+  matrixRows: Array<{ code: string; label: string }>,
+  matrixCols: Array<{ code: string; label: string }>
+): MatrixAnalysisResult {
+  let validRecords = 0;
+  const countsMap = new Map<string, Record<string, number>>();
+  for (const r of matrixRows) {
+    const init: Record<string, number> = {};
+    for (const c of matrixCols) init[c.code] = 0;
+    countsMap.set(r.code, init);
+  }
+
+  for (const v of rawValues) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const obj = v as Record<string, unknown>;
+    let hadAny = false;
+    for (const r of matrixRows) {
+      const cell = obj[r.code];
+      if (cell === undefined || cell === null || cell === '') continue;
+      const code = String(cell).trim();
+      const bucket = countsMap.get(r.code)!;
+      if (bucket[code] !== undefined) {
+        bucket[code]++;
+        hadAny = true;
+      }
+    }
+    if (hadAny) validRecords++;
+  }
+
+  const rows: MatrixAnalysisRow[] = matrixRows.map((r) => {
+    const counts = countsMap.get(r.code)!;
+    const totalResponses = Object.values(counts).reduce((a, b) => a + b, 0);
+    const percentages: Record<string, number> = {};
+    for (const c of matrixCols) {
+      percentages[c.code] = totalResponses > 0 ? round((counts[c.code] / totalResponses) * 100, 1) : 0;
+    }
+    return {
+      rowCode: r.code,
+      rowLabel: r.label,
+      totalResponses,
+      counts,
+      percentages,
+    };
+  });
+
+  return {
+    totalRecords: rawValues.length,
+    validRecords,
+    cols: matrixCols,
+    rows,
+  };
+}
+
+// ============================================================================
+// SITAPUR RURAL WOMEN EMPOWERMENT INDEX (0–100 Transparent Academic Score)
+// ============================================================================
+export interface EmpowermentRespondentScore {
+  index: number;
+  score: number;
+  level: 'Low' | 'Moderate' | 'High';
+  economicPct: number | null;
+  savingsPct: number | null;
+  socialPct: number | null;
+  answeredIndicators: number;
+}
+
+export interface SitapurEmpowermentResult {
+  applicableCount: number;
+  scoredCount: number;
+  excludedInsufficient: number;
+  stats: DescriptiveResult | null;
+  dimensionMeans: Array<{ dimension: string; dimensionHi: string; meanPct: number; maxWeight: number }>;
+  levels: Array<{ level: 'Low (<40)' | 'Moderate (40–69.9)' | 'High (≥70)'; count: number; pct: number }>;
+  scoresByIndex: Array<EmpowermentRespondentScore | null>;
+  formulaNote: string;
+}
+
+const EMPOWERMENT_KEYS = [
+  'milk_money_receiver',
+  'bank_single_account',
+  'milk_money_dbt',
+  'income_spending_decision',
+  'atm_mobile_banking_use',
+  'savings_location',
+  'decision_participation_matrix',
+  'social_respect_change',
+  'shg_or_dairy_member',
+];
+
+export function hasSitapurEmpowermentVars(variableNames: string[]): boolean {
+  const set = new Set(variableNames);
+  const hits = EMPOWERMENT_KEYS.filter((k) => set.has(k)).length;
+  return hits >= 4;
+}
+
+export function computeSitapurEmpowermentScores(rows: Array<Record<string, unknown>>): SitapurEmpowermentResult {
+  const scoresByIndex: Array<EmpowermentRespondentScore | null> = [];
+  const allScores: number[] = [];
+  const econList: number[] = [];
+  const saveList: number[] = [];
+  const socList: number[] = [];
+  let low = 0;
+  let mod = 0;
+  let high = 0;
+  let excludedInsufficient = 0;
+
+  rows.forEach((a, idx) => {
+    let earned = 0;
+    let maxPossible = 0;
+    let answered = 0;
+
+    let econEarned = 0;
+    let econMax = 0;
+    let saveEarned = 0;
+    let saveMax = 0;
+    let socEarned = 0;
+    let socMax = 0;
+
+    // 1. Economic & Financial (max 40)
+    const recv = String(a.milk_money_receiver ?? '').trim();
+    if (recv === 'A' || recv === 'B' || recv === 'C') {
+      econMax += 10;
+      econEarned += recv === 'A' ? 10 : recv === 'C' ? 5 : 0;
+      answered++;
+    }
+    const bank = String(a.bank_single_account ?? '').trim();
+    if (bank === 'Yes' || bank === 'No') {
+      econMax += 8;
+      econEarned += bank === 'Yes' ? 8 : 0;
+      answered++;
+    }
+    const dbt = String(a.milk_money_dbt ?? '').trim();
+    if (bank === 'No') {
+      // Conditional skip: no bank account implies no direct DBT into own account
+      econMax += 7;
+    } else if (dbt === 'Yes' || dbt === 'No') {
+      econMax += 7;
+      econEarned += dbt === 'Yes' ? 7 : 0;
+      answered++;
+    }
+    const spend = String(a.income_spending_decision ?? '').trim();
+    if (spend === 'A' || spend === 'B' || spend === 'C') {
+      econMax += 10;
+      econEarned += spend === 'A' ? 10 : spend === 'C' ? 5 : 0;
+      answered++;
+    }
+    const atm = String(a.atm_mobile_banking_use ?? '').trim();
+    if (atm === 'A' || atm === 'B' || atm === 'C') {
+      econMax += 5;
+      econEarned += atm === 'A' ? 5 : atm === 'B' ? 2.5 : 0;
+      answered++;
+    }
+
+    // 2. Savings Inclusion (max 15)
+    const savRaw = a.savings_location;
+    const savArr = Array.isArray(savRaw)
+      ? savRaw.map((x) => String(x).trim()).filter(Boolean)
+      : typeof savRaw === 'string' && savRaw.trim()
+        ? savRaw.split(/[,;]+/).map((x) => x.trim()).filter(Boolean)
+        : [];
+    if (savArr.length > 0) {
+      saveMax += 15;
+      if (savArr.includes('A') || savArr.includes('B')) saveEarned += 15;
+      else if (savArr.includes('C')) saveEarned += 7.5;
+      else saveEarned += 0;
+      answered++;
+    }
+
+    // 3. Socio-Decisional (max 45)
+    const mat = a.decision_participation_matrix;
+    if (mat && typeof mat === 'object' && !Array.isArray(mat)) {
+      const m = mat as Record<string, unknown>;
+      for (const key of ['A', 'B', 'C']) {
+        const val = String(m[key] ?? '').trim();
+        if (val === 'Yes' || val === 'No') {
+          socMax += 8;
+          socEarned += val === 'Yes' ? 8 : 0;
+          answered++;
+        }
+      }
+    }
+    const resp = String(a.social_respect_change ?? '').trim();
+    if (resp === 'A' || resp === 'B' || resp === 'C') {
+      socMax += 12;
+      socEarned += resp === 'A' ? 12 : resp === 'B' ? 6 : 0;
+      answered++;
+    }
+    const shg = String(a.shg_or_dairy_member ?? '').trim();
+    if (shg === 'Yes' || shg === 'No') {
+      socMax += 9;
+      socEarned += shg === 'Yes' ? 9 : 0;
+      answered++;
+    }
+
+    earned = econEarned + saveEarned + socEarned;
+    maxPossible = econMax + saveMax + socMax;
+
+    if (answered < 3 || maxPossible === 0) {
+      excludedInsufficient++;
+      scoresByIndex.push(null);
+      return;
+    }
+
+    const score = round((earned / maxPossible) * 100, 2);
+    const economicPct = econMax > 0 ? round((econEarned / econMax) * 100, 1) : null;
+    const savingsPct = saveMax > 0 ? round((saveEarned / saveMax) * 100, 1) : null;
+    const socialPct = socMax > 0 ? round((socEarned / socMax) * 100, 1) : null;
+
+    const level: 'Low' | 'Moderate' | 'High' = score >= 70 ? 'High' : score >= 40 ? 'Moderate' : 'Low';
+    if (level === 'High') high++;
+    else if (level === 'Moderate') mod++;
+    else low++;
+
+    allScores.push(score);
+    if (economicPct !== null) econList.push(economicPct);
+    if (savingsPct !== null) saveList.push(savingsPct);
+    if (socialPct !== null) socList.push(socialPct);
+    scoresByIndex.push({ index: idx, score, level, economicPct, savingsPct, socialPct, answeredIndicators: answered });
+  });
+
+  const avg = (arr: number[]) => (arr.length ? round(arr.reduce((s, v) => s + v, 0) / arr.length, 1) : 0);
+  const scoredCount = allScores.length;
+
+  return {
+    applicableCount: rows.length,
+    scoredCount,
+    excludedInsufficient,
+    stats: scoredCount > 0 ? computeDescriptive(allScores, 'exclude') : null,
+    dimensionMeans: [
+      { dimension: 'Economic & Digital Control', dimensionHi: 'आर्थिक एवं डिजिटल नियंत्रण', meanPct: avg(econList), maxWeight: 40 },
+      { dimension: 'Financial Savings Inclusion', dimensionHi: 'बचत एवं वित्तीय समावेशन', meanPct: avg(saveList), maxWeight: 15 },
+      { dimension: 'Socio-Decisional Empowerment', dimensionHi: 'सामाजिक एवं निर्णय क्षमता', meanPct: avg(socList), maxWeight: 45 },
+    ],
+    levels: [
+      { level: 'Low (<40)', count: low, pct: scoredCount > 0 ? round((low / scoredCount) * 100, 1) : 0 },
+      { level: 'Moderate (40–69.9)', count: mod, pct: scoredCount > 0 ? round((mod / scoredCount) * 100, 1) : 0 },
+      { level: 'High (≥70)', count: high, pct: scoredCount > 0 ? round((high / scoredCount) * 100, 1) : 0 },
+    ],
+    scoresByIndex,
+    formulaNote:
+      'WEI (0–100) = Normalized weighted sum of answered indicators: Economic & Digital (40 pts: Receiver 10, Single Bank A/c 8, DBT 7, Spending Decision 10, ATM/UPI 5) + Savings (15 pts: Bank/SHG 15, Cash 7.5, None 0) + Socio-Decisional (45 pts: 3 Matrix Decisions × 8 = 24, Social Respect 12, SHG/Dairy Member 9). Requires ≥3 answered indicators per respondent.',
+  };
 }
