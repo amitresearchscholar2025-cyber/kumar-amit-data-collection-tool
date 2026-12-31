@@ -31,6 +31,7 @@ import {
 import { useApp } from '../context/AppContext';
 import type { NavSection } from '../types';
 import { runSyncCycle } from '../lib/sync';
+import { getActiveCloudUid, isFirebaseConfigured, syncAllWithFirebase } from '../lib/firebaseCloud';
 import { ConfirmModal } from './ui/Common';
 
 interface NavItem {
@@ -91,6 +92,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     promptPwaInstall,
     swUpdateAvailable,
     applySwUpdate,
+    cloudSyncState,
+    lastCloudSyncAt,
   } = useApp();
 
   const [syncing, setSyncing] = React.useState(false);
@@ -101,8 +104,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const res = await runSyncCycle();
-      notify(res.message, res.success ? 'success' : 'info');
+      if (isFirebaseConfigured()) {
+        const res = await syncAllWithFirebase(getActiveCloudUid() || undefined);
+        notify(res.message, res.ok ? 'success' : 'info');
+      } else {
+        const res = await runSyncCycle();
+        notify(res.message, res.success ? 'success' : 'info');
+      }
     } finally {
       setSyncing(false);
     }
@@ -271,18 +279,57 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Offline / Online indicator */}
-            <div
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${
-                isOnline
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-              }`}
-              title={isOnline ? 'Connected — offline storage still active' : 'Offline Mode — all edits save locally to IndexedDB'}
-            >
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              <span>{isOnline ? 'Online' : 'Offline'}</span>
-            </div>
+            {/* Offline / Online / Live Real-Time Sync indicator */}
+            {(() => {
+              const formattedTime = lastCloudSyncAt
+                ? new Date(lastCloudSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                : undefined;
+              const isLive = isOnline && cloudSyncState === 'live';
+              const isBusySync = isOnline && (cloudSyncState === 'syncing' || cloudSyncState === 'connecting');
+              const isErr = isOnline && cloudSyncState === 'error';
+              const badgeClass = !isOnline
+                ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                : isErr
+                ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : isLive
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                : isBusySync
+                ? 'bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300'
+                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
+              const label = !isOnline
+                ? 'Offline'
+                : isErr
+                ? 'Sync Retry'
+                : isBusySync
+                ? 'Syncing…'
+                : isLive
+                ? 'Live Sync'
+                : 'Online';
+              const title = !isOnline
+                ? 'Offline Mode — all edits save locally to IndexedDB'
+                : isErr
+                ? 'Sync paused — will retry automatically. Local data is safe.'
+                : isLive
+                ? `Real-time sync active across all devices${formattedTime ? ` • Last: ${formattedTime}` : ''}`
+                : isBusySync
+                ? 'Syncing changes with your cloud account…'
+                : 'Connected — sign in to enable real-time multi-device sync';
+              return (
+                <div
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${badgeClass}`}
+                  title={title}
+                >
+                  {!isOnline ? (
+                    <WifiOff className="w-3.5 h-3.5" />
+                  ) : isLive ? (
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                  ) : (
+                    <Wifi className="w-3.5 h-3.5" />
+                  )}
+                  <span>{label}</span>
+                </div>
+              );
+            })()}
 
             {/* Sync button */}
             <button

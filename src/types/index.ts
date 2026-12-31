@@ -499,7 +499,7 @@ export interface AuditLogEntry {
 export interface SyncQueueItem {
   id: string;
   projectId: string;
-  entityType: 'response' | 'geo_unit' | 'project' | 'questionnaire';
+  entityType: 'response' | 'geo_unit' | 'project' | 'questionnaire' | 'livestock';
   entityId: string;
   operation: 'upsert' | 'delete';
   payload: unknown;

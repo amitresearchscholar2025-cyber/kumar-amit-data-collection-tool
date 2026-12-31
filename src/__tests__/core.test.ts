@@ -1248,6 +1248,25 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(Object.keys(cleanRows[0])).not.toContain('Latitude');
     expect(Object.keys(cleanRows[0])).not.toContain('Longitude');
   });
+
+  it('guards real-time multi-device sync conflict resolution and pending local edits against overwrite/loss', async () => {
+    const { shouldApplyRemoteChange, shouldDeleteLocalOnRemoteRemoval } = await import('../lib/firebaseCloud');
+
+    // Non-existent local doc should always apply remote
+    expect(shouldApplyRemoteChange(undefined, '2026-12-31T08:00:00Z', false)).toBe(true);
+    expect(shouldApplyRemoteChange(null, '2026-12-31T08:00:00Z', false)).toBe(true);
+
+    // Strictly newer remote applies; equal or older remote MUST NOT overwrite newer local edit
+    expect(shouldApplyRemoteChange('2026-12-31T08:00:00Z', '2026-12-31T08:00:05Z', true)).toBe(true);
+    expect(shouldApplyRemoteChange('2026-12-31T08:00:05Z', '2026-12-31T08:00:05Z', true)).toBe(false);
+    expect(shouldApplyRemoteChange('2026-12-31T08:00:10Z', '2026-12-31T08:00:05Z', true)).toBe(false);
+
+    // Invalid timestamp handling
+    expect(shouldApplyRemoteChange('2026-12-31T08:00:00Z', '', true)).toBe(false);
+    expect(shouldApplyRemoteChange('not-a-date', '2026-12-31T08:00:05Z', true)).toBe(true);
+
+    // Remote deletion removes local doc ONLY when there is no unsynced local upsert
+    expect(shouldDeleteLocalOnRemoteRemoval(false)).toBe(true);
+    expect(shouldDeleteLocalOnRemoteRemoval(true)).toBe(false);
+  });
 });
-
-

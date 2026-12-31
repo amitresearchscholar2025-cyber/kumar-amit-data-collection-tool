@@ -31,12 +31,12 @@ import {
   sendPasswordResetEmail,
   syncAllWithSupabase,
 } from '../../lib/authCloud';
-import { isFirebaseConfigured } from '../../lib/firebaseCloud';
+import { getActiveCloudUid, isFirebaseConfigured, syncAllWithFirebase } from '../../lib/firebaseCloud';
 import type { SyncConfig } from '../../types';
 import { PageHeader } from '../ui/Common';
 
 export const AccountView: React.FC = () => {
-  const { currentUser, isOnline, notify, pendingSyncCount } = useApp();
+  const { currentUser, isOnline, notify, pendingSyncCount, cloudSyncState, lastCloudSyncAt } = useApp();
   const [tab, setTab] = useState<'login' | 'register' | 'reset' | 'cloud'>('login');
 
   // Form states
@@ -185,23 +185,37 @@ export const AccountView: React.FC = () => {
     }
     setSyncing(true);
     try {
-      const res = await syncAllWithSupabase(currentUser);
+      const uid = getActiveCloudUid();
+      const res =
+        usingFirebase && uid
+          ? await syncAllWithFirebase(uid)
+          : await syncAllWithSupabase(currentUser);
       notify(res.message, res.ok ? 'success' : 'warning');
       if (res.ok) {
         const cfg = await db.syncConfig.get('default');
-        setLastSyncAt(cfg?.lastSyncAt);
+        setLastSyncAt(cfg?.lastSyncAt || new Date().toISOString());
       }
     } finally {
       setSyncing(false);
     }
   };
 
+  const effectiveLastSyncAt = lastCloudSyncAt || lastSyncAt;
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Account, Email Login & Cloud Sync"
-        subtitle="Manage your Researcher Email Account, Recovery Code, Active Sessions, and optional Zero-Cost Supabase Multi-Device Cloud Sync."
-        badge={usingFirebase ? 'Built-In Cloud Active (Email + Google)' : cloudReady ? 'Cloud Connected (Supabase)' : 'Offline Local Account Mode'}
+        subtitle="Manage your Researcher Email Account, Recovery Code, Active Sessions, and automatic real-time multi-device Cloud Sync."
+        badge={
+          usingFirebase
+            ? cloudSyncState === 'live'
+              ? 'Live Real-Time Sync Active'
+              : 'Built-In Cloud Active (Email + Google)'
+            : cloudReady
+            ? 'Cloud Connected (Supabase)'
+            : 'Offline Local Account Mode'
+        }
         actions={
           currentUser && (
             <button type="button" onClick={handleLogout} className="ka-btn-secondary">
@@ -215,14 +229,26 @@ export const AccountView: React.FC = () => {
       {/* Cross-Device Login Status Banner */}
       {cloudReady ? (
         <div className="ka-card p-4 bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
-          <div className="space-y-0.5">
-            <div className="font-bold flex items-center gap-1.5">
+          <div className="space-y-1">
+            <div className="font-bold flex items-center gap-1.5 flex-wrap">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              Direct Multi-Device Login Ready! (कोई अलग सेटअप नहीं चाहिए)
+              <span>Real-Time Multi-Device Sync Ready! (तुरंत लाइव सिंक)</span>
+              {usingFirebase && cloudSyncState === 'live' && isOnline && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  LIVE
+                </span>
+              )}
             </div>
             <p className="leading-relaxed">
-              किसी भी Android मोबाइल, MacBook या कंप्यूटर पर सीधे अपने <strong>Gmail / Email और Password</strong> (या <strong>Continue with Google</strong>) से लॉगिन करें। आपके सारे Projects, Questionnaires, Geo Units और Survey Responses अपने आप सुरक्षित रूप से सिंक होंगे!
+              किसी भी Android मोबाइल, MacBook या कंप्यूटर पर सीधे अपने <strong>Gmail / Email और Password</strong> (या <strong>Continue with Google</strong>) से लॉगिन करें। अब एक डिवाइस पर किया गया कोई भी बदलाव — Project, Questionnaire, Survey Record या Delete — <strong>बिना Refresh किए उसी समय</strong> दूसरे डिवाइस पर भी अपने आप अपडेट होगा!
             </p>
+            {effectiveLastSyncAt && (
+              <p className="text-[11px] opacity-80">
+                Last cloud sync: <strong>{new Date(effectiveLastSyncAt).toLocaleString()}</strong>
+                {cloudSyncState === 'error' ? ' • Retrying automatically in background…' : ''}
+              </p>
+            )}
           </div>
         </div>
       ) : (

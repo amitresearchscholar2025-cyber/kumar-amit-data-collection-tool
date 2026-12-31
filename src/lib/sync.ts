@@ -121,6 +121,7 @@ async function pushItem(
     project: 'research_projects',
     geo_unit: 'geo_units',
     questionnaire: 'questionnaires',
+    livestock: 'livestock_records',
   };
   const table = tableMap[entityType] || entityType;
 

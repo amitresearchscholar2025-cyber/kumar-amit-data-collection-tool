@@ -20,7 +20,17 @@ import type {
 import { hasPermission } from '../lib/security';
 import { isIndexedDbUsable, requestPersistentStorage } from '../lib/persistence';
 import { createBackupSnapshot } from '../lib/backup';
-import { isFirebaseConfigured, subscribeFirebaseAuth, syncAllWithFirebase } from '../lib/firebaseCloud';
+import {
+  type CloudSyncState,
+  flushDirtyToFirebase,
+  getActiveCloudUid,
+  isFirebaseConfigured,
+  startRealtimeFirebaseSync,
+  stopRealtimeFirebaseSync,
+  subscribeCloudSyncStatus,
+  subscribeFirebaseAuth,
+  syncAllWithFirebase,
+} from '../lib/firebaseCloud';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -66,6 +76,8 @@ interface AppContextValue {
   currentUser: UserAccount | null;
   can: (perm: keyof PermissionSet) => boolean;
   isOnline: boolean;
+  cloudSyncState: CloudSyncState;
+  lastCloudSyncAt?: string;
   pendingSyncCount: number;
   toasts: Toast[];
   notify: (message: string, type?: Toast['type']) => void;
@@ -102,6 +114,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingFormAction, setPendingFormAction] = useState<PendingFormAction>(null);
   const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('local');
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | undefined>(undefined);
+  const lastCatchupSyncRef = useRef<number>(0);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [mobileMenuOpen, setMobileMenuOpenState] = useState(false);
 
@@ -330,31 +345,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [notify]);
 
-  // Network listeners + automatic cloud sync on reconnect when signed in to Firebase
+  // Subscribe to real-time Firebase Cloud Sync status indicator
   useEffect(() => {
+    return subscribeCloudSyncStatus((state, lastAt) => {
+      setCloudSyncState(state);
+      if (lastAt) setLastCloudSyncAt(lastAt);
+    });
+  }, []);
+
+  // Network listeners + visibility/focus catch-up sync when signed in to Firebase
+  useEffect(() => {
+    const runCatchup = (force = false) => {
+      if (!isFirebaseConfigured()) return;
+      const uid = getActiveCloudUid();
+      if (!uid) return;
+      const now = Date.now();
+      if (!force && now - lastCatchupSyncRef.current < 3000) return;
+      lastCatchupSyncRef.current = now;
+      void flushDirtyToFirebase().then(() => syncAllWithFirebase(uid));
+    };
+
     const on = () => {
       setIsOnline(true);
-      if (isFirebaseConfigured()) {
-        void syncAllWithFirebase();
-      }
+      runCatchup(true);
     };
     const off = () => setIsOnline(false);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        runCatchup(false);
+      }
+    };
+    const onFocus = () => {
+      if (navigator.onLine) {
+        runCatchup(false);
+      }
+    };
+
     window.addEventListener('online', on);
     window.addEventListener('offline', off);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     return () => {
       window.removeEventListener('online', on);
       window.removeEventListener('offline', off);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
   }, []);
 
-  // Keep Firebase Auth session synchronized locally across refreshes
+  // Keep Firebase Auth session & real-time onSnapshot listeners synchronized across devices
   useEffect(() => {
     if (!ready || !isFirebaseConfigured()) return;
-    return subscribeFirebaseAuth((fbLocalUser) => {
+    const unsubAuth = subscribeFirebaseAuth((fbLocalUser) => {
       if (fbLocalUser) {
+        startRealtimeFirebaseSync(fbLocalUser.id);
         void syncAllWithFirebase(fbLocalUser.id);
+      } else {
+        stopRealtimeFirebaseSync();
       }
     });
+    return () => {
+      unsubAuth();
+      stopRealtimeFirebaseSync();
+    };
   }, [ready]);
 
   // PWA install prompt & update listeners
@@ -410,6 +463,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       [ready],
       0
     ) || 0;
+
+  // Periodic background retry when signed in & online if anything is queued or errored
+  useEffect(() => {
+    if (!ready || !isOnline || !isFirebaseConfigured()) return;
+    if (pendingSyncCount === 0 && cloudSyncState !== 'error') return;
+    const timer = setInterval(() => {
+      const uid = getActiveCloudUid();
+      if (!uid || !navigator.onLine) return;
+      void flushDirtyToFirebase().then(() => syncAllWithFirebase(uid));
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [ready, isOnline, pendingSyncCount, cloudSyncState]);
 
   // Keep recovery mirror updated automatically whenever projects change
   useEffect(() => {
@@ -557,6 +622,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentUser,
         can,
         isOnline,
+        cloudSyncState,
+        lastCloudSyncAt,
         pendingSyncCount,
         toasts,
         notify,
