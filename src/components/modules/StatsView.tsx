@@ -23,6 +23,21 @@ import type { QuestionDef } from '../../types';
 import { getEffectiveAnswers } from '../../lib/dataQuality';
 import { formatLabel } from '../../lib/logic';
 import { downloadWordReport } from '../../lib/wordExport';
+import { AnalysisNoteCard } from '../ui/AnalysisNoteCard';
+import {
+  buildComparativeNote,
+  buildCompositeIndexNote,
+  buildCorrelationRegressionNote,
+  buildCrossTabNote,
+  buildDescriptiveNote,
+  buildFrequencyNote,
+  buildHypothesisTestNote,
+  buildMatrixNote,
+  buildMultiSelectNote,
+  buildOverviewNote,
+  buildRankingNote,
+  buildWeiNote,
+} from '../../lib/analysisNotes';
 import {
   computeCompositeIndex,
   computeCorrelation,
@@ -968,6 +983,20 @@ export const StatsView: React.FC = () => {
               </button>
             </div>
           )}
+
+          <AnalysisNoteCard
+            note={buildOverviewNote({
+              totalRecords: filteredResponses.length,
+              numericCount: numericVars.length,
+              categoricalCount: categoricalVars.length,
+              multiCount: multiQs.length,
+              rankingCount: rankingQs.length,
+              matrixCount: matrixQs.length,
+              draftsExcluded: effectiveExcludeDrafts,
+              blockFilter,
+              lang: settings.language,
+            })}
+          />
         </div>
       )}
 
@@ -1031,6 +1060,15 @@ export const StatsView: React.FC = () => {
                     </ComposedChart>
                   </ResponsiveContainer>
                 </div>
+                <AnalysisNoteCard
+                  note={buildDescriptiveNote({
+                    variablesText: varLabels.get(activeDescVar) || activeDescVar,
+                    validN: descResult.n,
+                    missingCount: descResult.missing,
+                    missingStrategy,
+                    lang: settings.language,
+                  })}
+                />
               </>
             ) : (
               <p className="text-xs text-slate-400">Select a numeric variable with valid observations.</p>
@@ -1111,6 +1149,14 @@ export const StatsView: React.FC = () => {
                     <Download className="w-3.5 h-3.5" /> Export CSV
                   </button>
                 </div>
+                <AnalysisNoteCard
+                  note={buildFrequencyNote({
+                    variablesText: varLabels.get(activeFreqVar) || activeFreqVar,
+                    validN: freqResult.validCount,
+                    missingCount: freqResult.missingCount,
+                    lang: settings.language,
+                  })}
+                />
               </>
             ) : (
               <p className="text-xs text-slate-400">No responses recorded for this categorical variable yet.</p>
@@ -1329,6 +1375,38 @@ export const StatsView: React.FC = () => {
               </div>
             </div>
           ))}
+
+          {multiResults.length > 0 && (
+            <AnalysisNoteCard
+              note={buildMultiSelectNote({
+                variablesText: multiResults.map((m) => m.question.variableName).join(', '),
+                validRespondents: Math.max(...multiResults.map((m) => m.result.validRespondents)),
+                totalSelections: multiResults.reduce((s, m) => s + m.result.totalSelections, 0),
+                lang: settings.language,
+              })}
+            />
+          )}
+          {rankingResults.length > 0 && (
+            <AnalysisNoteCard
+              note={buildRankingNote({
+                variablesText: rankingResults.map((r) => r.question.variableName).join(', '),
+                validN: Math.max(...rankingResults.map((r) => r.result.validCount)),
+                rankCount: Math.max(...rankingResults.map((r) => r.result.rankCount)),
+                lang: settings.language,
+              })}
+            />
+          )}
+          {matrixResults.length > 0 && (
+            <AnalysisNoteCard
+              note={buildMatrixNote({
+                variablesText: matrixResults.map((m) => m.question.variableName).join(', '),
+                validRecords: Math.max(...matrixResults.map((m) => m.result.validRecords)),
+                rowCount: matrixResults[0].result.rows.length,
+                colCount: matrixResults[0].result.cols.length,
+                lang: settings.language,
+              })}
+            />
+          )}
         </div>
       )}
 
@@ -1413,6 +1491,22 @@ export const StatsView: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {comparativeData.length > 0 && (
+            <AnalysisNoteCard
+              note={buildComparativeNote({
+                groupLabel:
+                  activeCompGroupBy === '__block'
+                    ? 'Development Block'
+                    : activeCompGroupBy === '__village'
+                    ? 'Village'
+                    : varLabels.get(activeCompGroupBy) || activeCompGroupBy,
+                metricLabel: varLabels.get(activeCompMetric) || activeCompMetric,
+                groupCount: comparativeData.length,
+                totalN: comparativeData.reduce((s, d) => s + d.n, 0),
+                lang: settings.language,
+              })}
+            />
+          )}
         </div>
       )}
 
@@ -1524,6 +1618,16 @@ export const StatsView: React.FC = () => {
               {crossTabRes.warnings.map((w, i) => (
                 <p key={i} className="text-xs text-amber-700 bg-amber-50 dark:bg-amber-950/40 rounded-lg px-3 py-2 border border-amber-200 dark:border-amber-800">{w}</p>
               ))}
+              <AnalysisNoteCard
+                note={buildCrossTabNote({
+                  rowLabel: varLabels.get(activeCtRow) || activeCtRow,
+                  colLabel: varLabels.get(activeCtCol) || activeCtCol,
+                  validN: crossTabRes.grandTotal,
+                  df: crossTabRes.df,
+                  hasChiSq: crossTabRes.chiSquare !== null && crossTabRes.pValue !== null,
+                  lang: settings.language,
+                })}
+              />
             </>
           ) : (
             <p className="text-xs text-slate-400">Select two distinct categorical variables with saved responses.</p>
@@ -1607,6 +1711,17 @@ export const StatsView: React.FC = () => {
           {corrRes?.warnings.map((w, i) => (
             <p key={i} className="text-xs text-slate-500 italic">{w}</p>
           ))}
+          {corrRes && (
+            <AnalysisNoteCard
+              note={buildCorrelationRegressionNote({
+                xLabel: varLabels.get(activeCorrX) || activeCorrX,
+                yLabel: varLabels.get(activeCorrY) || activeCorrY,
+                method: corrMethod,
+                n: corrRes.n,
+                lang: settings.language,
+              })}
+            />
+          )}
         </div>
       )}
 
@@ -1716,6 +1831,29 @@ export const StatsView: React.FC = () => {
               Paired T-Test requires at least 2 records having valid numbers in both selected variables.
             </p>
           )}
+          <AnalysisNoteCard
+            note={buildHypothesisTestNote({
+              testType: hypTest,
+              labelA: varLabels.get(activeHypMetricA) || activeHypMetricA,
+              labelB:
+                hypTest === 'ttest_paired'
+                  ? varLabels.get(activeHypMetricB) || activeHypMetricB
+                  : activeHypGroupVar === '__block'
+                  ? 'Development Block'
+                  : activeHypGroupVar === '__village'
+                  ? 'Village'
+                  : varLabels.get(activeHypGroupVar) || activeHypGroupVar,
+              n:
+                hypTest === 'anova'
+                  ? anovaRes
+                    ? anovaRes.groups.reduce((s, g) => s + g.n, 0)
+                    : 0
+                  : hypTest === 'ttest_paired'
+                  ? pairedTTestRes?.nA ?? 0
+                  : (indTTestRes?.nA ?? 0) + (indTTestRes?.nB ?? 0),
+              lang: settings.language,
+            })}
+          />
         </div>
       )}
 
@@ -1950,6 +2088,30 @@ export const StatsView: React.FC = () => {
               </table>
             </div>
           </div>
+
+          {weiRes && weiRes.scoredCount > 0 && (
+            <AnalysisNoteCard
+              note={buildWeiNote({
+                scoredCount: weiRes.scoredCount,
+                excludedInsufficient: weiRes.excludedInsufficient,
+                lang: settings.language,
+              })}
+            />
+          )}
+          <AnalysisNoteCard
+            note={buildCompositeIndexNote({
+              indicatorKeys: activeIndicators.map((ind) => ind.key),
+              method: indexMethod,
+              groupLabel:
+                activeIndexGroupBy === '__village'
+                  ? 'Village'
+                  : activeIndexGroupBy === '__block'
+                  ? 'Development Block'
+                  : 'Respondent',
+              unitCount: compositeRes.length,
+              lang: settings.language,
+            })}
+          />
         </div>
       )}
     </div>

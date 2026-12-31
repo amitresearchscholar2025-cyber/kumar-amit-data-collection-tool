@@ -1423,6 +1423,7 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(summary.sectionsIncluded).toContain('Matrix / Grid Analysis');
     expect(summary.sectionsIncluded).toContain('Women Empowerment Index (0–100)');
     expect(summary.sectionsIncluded).toContain('Cross-Tabulation & Chi-Square');
+    expect(summary.sectionsIncluded).toContain('Methodology Summary (Data Used, Why & How)');
     expect(summary.sectionsIncluded).toContain('Codebook');
     expect(summary.sectionsIncluded).toContain('Respondent Data Appendix');
     // Must not falsely generate Data Quality warnings when geoUnits is empty
@@ -1444,6 +1445,19 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     });
     expect(slim.summary.sectionsIncluded).not.toContain('Codebook');
     expect(slim.summary.sectionsIncluded).not.toContain('Respondent Data Appendix');
+  });
+
+  it('produces clear Data Used / Why / How methodology explanations across EN, HI, and Both', async () => {
+    const notes = await import('../lib/analysisNotes');
+    for (const lang of ['en', 'hi', 'both'] as const) {
+      const d = notes.buildDescriptiveNote({ variablesText: 'monthly_dairy_net_income', validN: 12, missingCount: 1, lang });
+      const w = notes.buildWeiNote({ scoredCount: 10, excludedInsufficient: 2, lang });
+      expect(d.dataUsed).toContain('12');
+      expect(d.whyDone.length).toBeGreaterThan(20);
+      expect(d.howDone.length).toBeGreaterThan(20);
+      expect(w.dataUsed).toContain('10');
+      expect(w.howDone).toContain('100');
+    }
   });
 });
 

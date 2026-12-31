@@ -19,6 +19,16 @@ import {
   computeSitapurEmpowermentScores,
   hasSitapurEmpowermentVars,
 } from './statistics';
+import {
+  buildCrossTabNote,
+  buildDescriptiveNote,
+  buildFrequencyNote,
+  buildMatrixNote,
+  buildMultiSelectNote,
+  buildOverviewNote,
+  buildRankingNote,
+  buildWeiNote,
+} from './analysisNotes';
 import { computeLivestockSummary, convertLegacyRepeatToLivestockRecords } from './livestock';
 import { sanitizeCsvCell } from './security';
 
@@ -658,19 +668,60 @@ export function generateResearchExcelWorkbook(options: ExcelExportOptions): { wo
     appendSheet(wb, 'Cross_Tabulation', ctRows, !cleanWorkbook);
   }
 
-  // 9. Statistical_Analysis (concise metadata & methodology note)
+  // 9. Statistical_Analysis (concise metadata + Kaun sa Data / Kyu / Kaise methodology table)
   if (inc.statisticalAnalysis) {
     const metaRows: Array<Record<string, unknown>> = [
-      { Metric: 'Project Title', Value: project.title },
-      { Metric: 'Project Code', Value: project.code },
-      { Metric: 'Total Observations Exported', Value: responses.length },
-      { Metric: 'Missing Value Policy', Value: 'Blank/null kept distinct from zero. Excluded pairwise in statistics.' },
-      { Metric: 'Anonymization Applied', Value: anonymize ? 'YES (Personal identifiers redacted)' : 'NO (Full identifiers included)' },
-      { Metric: 'Generated At', Value: new Date().toISOString() },
+      { Metric: 'Project Title', Value: project.title, Why_Done: '', How_Done: '' },
+      { Metric: 'Project Code', Value: project.code, Why_Done: '', How_Done: '' },
+      { Metric: 'Total Observations Exported', Value: responses.length, Why_Done: '', How_Done: '' },
+      { Metric: 'Missing Value Policy', Value: 'Blank/null kept distinct from zero. Excluded pairwise in statistics.', Why_Done: 'Prevent skewing averages with false zeros', How_Done: 'Pairwise exclusion' },
+      { Metric: 'Anonymization Applied', Value: anonymize ? 'YES (Personal identifiers redacted)' : 'NO (Full identifiers included)', Why_Done: 'Protect respondent privacy', How_Done: 'Mask PII vars & blur GPS when ON' },
+      { Metric: 'Generated At', Value: new Date().toISOString(), Why_Done: '', How_Done: '' },
     ];
-    if (project.studyArea) metaRows.splice(2, 0, { Metric: 'Study Area', Value: project.studyArea });
-    if (project.methodology) metaRows.splice(3, 0, { Metric: 'Methodology', Value: project.methodology });
-    if (project.samplingTechnique) metaRows.splice(4, 0, { Metric: 'Sampling Technique', Value: project.samplingTechnique });
+    if (project.studyArea) metaRows.splice(2, 0, { Metric: 'Study Area', Value: project.studyArea, Why_Done: '', How_Done: '' });
+    if (project.methodology) metaRows.splice(3, 0, { Metric: 'Methodology', Value: project.methodology, Why_Done: '', How_Done: '' });
+    if (project.samplingTechnique) metaRows.splice(4, 0, { Metric: 'Sampling Technique', Value: project.samplingTechnique, Why_Done: '', How_Done: '' });
+
+    const noteList = [
+      buildOverviewNote({
+        totalRecords: responses.length,
+        numericCount: numericVars.length,
+        categoricalCount: categoricalVars.length,
+        multiCount: multiQs.length,
+        rankingCount: rankingQs.length,
+        matrixCount: matrixQs.length,
+        lang: 'en',
+      }),
+      ...(numericVars.length > 0
+        ? [buildDescriptiveNote({ variablesText: numericVars.join(', '), validN: responses.length, missingCount: 0, missingStrategy: 'exclude', lang: 'en' })]
+        : []),
+      ...(categoricalVars.length > 0
+        ? [buildFrequencyNote({ variablesText: categoricalVars.join(', '), validN: responses.length, missingCount: 0, lang: 'en' })]
+        : []),
+      ...(multiQs.length > 0
+        ? [buildMultiSelectNote({ variablesText: multiQs.map((q) => q.variableName).join(', '), validRespondents: responses.length, totalSelections: 0, lang: 'en' })]
+        : []),
+      ...(rankingQs.length > 0
+        ? [buildRankingNote({ variablesText: rankingQs.map((q) => q.variableName).join(', '), validN: responses.length, rankCount: Math.max(...rankingQs.map((q) => q.options?.length || 1)), lang: 'en' })]
+        : []),
+      ...(matrixQs.length > 0
+        ? [buildMatrixNote({ variablesText: matrixQs.map((q) => q.variableName).join(', '), validRecords: responses.length, rowCount: matrixQs[0].matrixRows?.length || 0, colCount: matrixQs[0].matrixCols?.length || 0, lang: 'en' })]
+        : []),
+      ...(hasSitapurEmpowermentVars(Array.from(qDefMap.keys()))
+        ? [buildWeiNote({ scoredCount: responses.length, excludedInsufficient: 0, lang: 'en' })]
+        : []),
+      ...(categoricalVars.length >= 2
+        ? [buildCrossTabNote({ rowLabel: categoricalVars[0], colLabel: categoricalVars[1], validN: responses.length, hasChiSq: true, lang: 'en' })]
+        : []),
+    ];
+    for (const n of noteList) {
+      metaRows.push({
+        Metric: n.title.replace(/^Methodology Note:\s*/i, ''),
+        Value: n.dataUsed,
+        Why_Done: n.whyDone,
+        How_Done: n.howDone,
+      });
+    }
     appendSheet(wb, 'Statistical_Analysis', metaRows, true);
   }
 

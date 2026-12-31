@@ -49,6 +49,18 @@ import {
   hasSitapurEmpowermentVars,
   round,
 } from './statistics';
+import {
+  type AnalysisNote,
+  buildCrossTabNote,
+  buildDataQualityNote,
+  buildDescriptiveNote,
+  buildFrequencyNote,
+  buildMatrixNote,
+  buildMultiSelectNote,
+  buildOverviewNote,
+  buildRankingNote,
+  buildWeiNote,
+} from './analysisNotes';
 
 export interface WordExportOptions {
   project: ResearchProject;
@@ -928,6 +940,58 @@ function styledTable(headers: string[], rows: Array<Array<string | number>>, col
   });
 }
 
+function pNoteBox(note: AnalysisNote): Table {
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: PALETTE.tintBlue },
+            borders: {
+              top: THIN_BORDER,
+              bottom: THIN_BORDER,
+              right: THIN_BORDER,
+              left: { style: BorderStyle.SINGLE, size: 20, color: PALETTE.primary },
+            },
+            margins: { top: 90, bottom: 90, left: 130, right: 110 },
+            children: [
+              new Paragraph({
+                spacing: { before: 0, after: 45 },
+                children: [
+                  new TextRun({ text: note.title, bold: true, size: 17, color: PALETTE.primary, font: DOCX_FONT }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { before: 15, after: 30 },
+                children: [
+                  new TextRun({ text: 'Kaun sa data liya (Data Used): ', bold: true, size: 16, color: PALETTE.primary, font: DOCX_FONT }),
+                  new TextRun({ text: note.dataUsed, size: 16, color: PALETTE.dark, font: DOCX_FONT }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { before: 15, after: 30 },
+                children: [
+                  new TextRun({ text: 'Kyu kiya (Why): ', bold: true, size: 16, color: PALETTE.accent, font: DOCX_FONT }),
+                  new TextRun({ text: note.whyDone, size: 16, color: PALETTE.dark, font: DOCX_FONT }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { before: 15, after: 0 },
+                children: [
+                  new TextRun({ text: 'Kaise kiya (How): ', bold: true, size: 16, color: '6D28D9', font: DOCX_FONT }),
+                  new TextRun({ text: note.howDone, size: 16, color: PALETTE.dark, font: DOCX_FONT }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
 function formatOptLabel(q: QuestionDef | undefined, code: unknown, lang: 'en' | 'hi' | 'both'): string {
   const s = String(code ?? '').trim();
   if (!q) return s;
@@ -999,6 +1063,13 @@ export function buildResearchWordDocument(options: WordExportOptions): {
 
   const children: Array<Paragraph | Table> = [];
   const sectionsIncluded: string[] = [];
+  const methodologyNotes: AnalysisNote[] = [];
+  const addNoteBox = (note: AnalysisNote) => {
+    methodologyNotes.push(note);
+    children.push(new Paragraph({ spacing: { before: 70, after: 0 }, children: [] }));
+    children.push(pNoteBox(note));
+    children.push(new Paragraph({ spacing: { before: 0, after: 70 }, children: [] }));
+  };
   let flowchartCount = 0;
   let chartCount = 0;
 
@@ -1059,6 +1130,17 @@ export function buildResearchWordDocument(options: WordExportOptions): {
     ['Data Quality Warnings', realIssues.length],
   ];
   children.push(styledTable(['Indicator', 'Count / Value'], overviewRows, [62, 38]));
+  addNoteBox(
+    buildOverviewNote({
+      totalRecords: responses.length,
+      numericCount: numericQs.length,
+      categoricalCount: categoricalQs.length,
+      multiCount: multiQs.length,
+      rankingCount: rankingQs.length,
+      matrixCount: matrixQs.length,
+      lang: language,
+    })
+  );
 
   // ── 2. FLOW CHARTS ──────────────────────────────────────────────────────
   if (includeFlowCharts) {
@@ -1154,6 +1236,16 @@ export function buildResearchWordDocument(options: WordExportOptions): {
         }
       }
     }
+
+    addNoteBox(
+      buildDescriptiveNote({
+        variablesText: descEntries.map((d) => d.q.variableName).join(', '),
+        validN: Math.max(...descEntries.map((d) => d.stat.n)),
+        missingCount: descEntries.reduce((s, d) => s + d.stat.missing, 0),
+        missingStrategy: 'exclude',
+        lang: language,
+      })
+    );
   }
 
   // ── 4. FREQUENCY DISTRIBUTION ───────────────────────────────────────────
@@ -1196,6 +1288,15 @@ export function buildResearchWordDocument(options: WordExportOptions): {
         }
       }
     });
+
+    addNoteBox(
+      buildFrequencyNote({
+        variablesText: freqEntries.map((d) => d.q.variableName).join(', '),
+        validN: Math.max(...freqEntries.map((d) => d.f.validCount)),
+        missingCount: freqEntries.reduce((s, d) => s + d.f.missingCount, 0),
+        lang: language,
+      })
+    );
   }
 
   // ── 5. MULTIPLE-CHOICE (MULTI-SELECT) ANALYSIS ──────────────────────────
@@ -1239,6 +1340,15 @@ export function buildResearchWordDocument(options: WordExportOptions): {
           }
         }
       });
+
+      addNoteBox(
+        buildMultiSelectNote({
+          variablesText: validMulti.map((m) => m.q.variableName).join(', '),
+          validRespondents: Math.max(...validMulti.map((m) => m.mr.validRespondents)),
+          totalSelections: validMulti.reduce((s, m) => s + m.mr.totalSelections, 0),
+          lang: language,
+        })
+      );
     }
   }
 
@@ -1286,6 +1396,15 @@ export function buildResearchWordDocument(options: WordExportOptions): {
           }
         }
       });
+
+      addNoteBox(
+        buildRankingNote({
+          variablesText: validRank.map((r) => r.q.variableName).join(', '),
+          validN: Math.max(...validRank.map((r) => r.rk.validCount)),
+          rankCount: Math.max(...validRank.map((r) => r.rk.rankCount)),
+          lang: language,
+        })
+      );
     }
   }
 
@@ -1326,6 +1445,16 @@ export function buildResearchWordDocument(options: WordExportOptions): {
           }
         }
       });
+
+      addNoteBox(
+        buildMatrixNote({
+          variablesText: validMatrix.map((m) => m.q.variableName).join(', '),
+          validRecords: Math.max(...validMatrix.map((m) => m.mx.validRecords)),
+          rowCount: validMatrix[0].mx.rows.length,
+          colCount: validMatrix[0].mx.cols.length,
+          lang: language,
+        })
+      );
     }
   }
 
@@ -1396,6 +1525,14 @@ export function buildResearchWordDocument(options: WordExportOptions): {
         children.push(pBody('Individual Respondent Scores:', { bold: true, size: 19 }));
         children.push(styledTable(['Respondent ID', 'WEI (0–100)', 'Level', 'Economic', 'Savings', 'Social'], indRows, [24, 16, 15, 15, 15, 15]));
       }
+
+      addNoteBox(
+        buildWeiNote({
+          scoredCount: wei.scoredCount,
+          excludedInsufficient: wei.excludedInsufficient,
+          lang: language,
+        })
+      );
     }
   }
 
@@ -1445,6 +1582,16 @@ export function buildResearchWordDocument(options: WordExportOptions): {
             ? `χ² = ${round(res.chiSquare, 3)}, df = ${res.df}, p = ${formatPValue(res.pValue)}, Cramér's V = ${round(res.cramersV ?? 0, 3)}.`
             : 'Chi-Square requires at least 2×2 variation with non-zero marginals.';
         children.push(pBody(`Test Statistic (n = ${res.grandTotal}): ${sigText}${res.warnings.length ? `  [Note: ${res.warnings.join(' ')}]` : ''}`, { italic: true, size: 18, color: PALETTE.muted }));
+        addNoteBox(
+          buildCrossTabNote({
+            rowLabel: qa.variableName,
+            colLabel: qb.variableName,
+            validN: res.grandTotal,
+            df: res.df,
+            hasChiSq: res.chiSquare !== null && res.pValue !== null,
+            lang: language,
+          })
+        );
       });
     }
   }
@@ -1458,6 +1605,21 @@ export function buildResearchWordDocument(options: WordExportOptions): {
         ['Survey ID', 'Severity', 'Rule', 'Message'],
         realIssues.slice(0, 60).map((i) => [i.surveyId, i.severity.toUpperCase(), i.ruleType, i.message]),
         [18, 12, 18, 52]
+      )
+    );
+    addNoteBox(buildDataQualityNote({ issueCount: realIssues.length, totalRecords: responses.length, lang: language }));
+  }
+
+  // ── METHODOLOGY SUMMARY (CONSOLIDATED: DATA USED / WHY / HOW) ───────────
+  if (methodologyNotes.length > 0) {
+    sectionsIncluded.push('Methodology Summary (Data Used, Why & How)');
+    children.push(pHeading(`${sectionNo++}. Methodology Summary — Data Used, Why & How (सारांश)`));
+    children.push(pBody('Quick thesis-ready reference summarizing which data was taken, why each method was selected, and how every calculation was performed.', { italic: true, size: 18, color: PALETTE.subtle }));
+    children.push(
+      styledTable(
+        ['Analysis', 'Kaun sa Data Liya (Data Used)', 'Kyu Kiya (Why)', 'Kaise Kiya (How)'],
+        methodologyNotes.map((n) => [n.title.replace(/^Methodology Note:\s*/i, ''), n.dataUsed, n.whyDone, n.howDone]),
+        [20, 27, 25, 28]
       )
     );
   }
