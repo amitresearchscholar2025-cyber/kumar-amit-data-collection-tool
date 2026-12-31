@@ -16,12 +16,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertCircle, Award, Download, FileSpreadsheet, Info } from 'lucide-react';
+import { AlertCircle, Award, Download, FileSpreadsheet, FileText, Info } from 'lucide-react';
 import { db } from '../../db/database';
 import { useApp } from '../../context/AppContext';
 import type { QuestionDef } from '../../types';
 import { getEffectiveAnswers } from '../../lib/dataQuality';
 import { formatLabel } from '../../lib/logic';
+import { downloadWordReport } from '../../lib/wordExport';
 import {
   computeCompositeIndex,
   computeCorrelation,
@@ -77,6 +78,7 @@ export const StatsView: React.FC = () => {
   const [excludeDrafts, setExcludeDrafts] = useState(true);
   const [missingStrategy, setMissingStrategy] = useState<'exclude' | 'zero'>('exclude');
   const [chartTitle, setChartTitle] = useState('');
+  const [wordBusy, setWordBusy] = useState(false);
 
   // Variable selectors
   const [descVar, setDescVar] = useState('');
@@ -611,6 +613,41 @@ export const StatsView: React.FC = () => {
     notify('Exported complete analysis report CSV!', 'success');
   };
 
+  const exportFullWordReport = async () => {
+    if (filteredResponses.length === 0) {
+      notify('No records available to export.', 'warning');
+      return;
+    }
+    setWordBusy(true);
+    try {
+      const geoUnits = await db.geoUnits.where('projectId').equals(activeProject.id).toArray();
+      const scopedVersions =
+        selectedFormId === 'all'
+          ? versions
+          : versions.filter((v) => v.questionnaireId === selectedFormId);
+      const summary = await downloadWordReport({
+        project: activeProject,
+        responses: filteredResponses,
+        geoUnits,
+        versions: scopedVersions.length > 0 ? scopedVersions : versions,
+        language: settings.language,
+        anonymize: false,
+        includeFlowCharts: true,
+        includeCharts: true,
+        includeCodebook: true,
+        includeRawDataAppendix: false,
+      });
+      notify(
+        `Downloaded ${summary.fileName} (${summary.flowchartCount} flow chart(s), ${summary.chartCount} chart(s)).`,
+        'success'
+      );
+    } catch (err) {
+      notify(`Word export failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setWordBusy(false);
+    }
+  };
+
   const specialCount = multiQs.length + rankingQs.length + matrixQs.length;
 
   return (
@@ -621,11 +658,19 @@ export const StatsView: React.FC = () => {
         badge={`n = ${filteredResponses.length} analyzed`}
         actions={
           <>
+            <button
+              type="button"
+              disabled={wordBusy || filteredResponses.length === 0}
+              className="ka-btn-primary text-xs bg-blue-700 hover:bg-blue-800 border-blue-700"
+              onClick={exportFullWordReport}
+            >
+              <FileText className="w-3.5 h-3.5" /> {wordBusy ? 'Building Word…' : 'Word Report (.docx)'}
+            </button>
             <button type="button" className="ka-btn-secondary text-xs" onClick={() => setNav('export')}>
               <FileSpreadsheet className="w-3.5 h-3.5" /> Excel Export
             </button>
-            <button type="button" className="ka-btn-primary text-xs" onClick={exportFullOverviewCsv}>
-              <Download className="w-3.5 h-3.5" /> Full Report CSV
+            <button type="button" className="ka-btn-secondary text-xs" onClick={exportFullOverviewCsv}>
+              <Download className="w-3.5 h-3.5" /> CSV
             </button>
           </>
         }

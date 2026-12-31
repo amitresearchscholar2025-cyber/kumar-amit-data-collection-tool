@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CheckCircle2, Download, FileSpreadsheet, Globe2, Shield, Sparkles } from 'lucide-react';
+import { CheckCircle2, Download, FileSpreadsheet, FileText, Globe2, Shield, Sparkles } from 'lucide-react';
 import { db } from '../../db/database';
 import { useApp } from '../../context/AppContext';
 import {
@@ -10,6 +10,7 @@ import {
   generateResearchExcelWorkbook,
   triggerFileDownload,
 } from '../../lib/excelExport';
+import { downloadWordReport } from '../../lib/wordExport';
 import { NoProjectBanner, PageHeader } from '../ui/Common';
 
 const SHEET_OPTIONS = [
@@ -36,7 +37,7 @@ const SHEET_OPTIONS = [
 ] as const;
 
 export const ExportView: React.FC = () => {
-  const { activeProject, setNav, notify, can } = useApp();
+  const { activeProject, settings, setNav, notify, can } = useApp();
   const [selectedFormId, setSelectedFormId] = useState<string>('all');
   const [blockFilter, setBlockFilter] = useState('all');
   const [villageFilter, setVillageFilter] = useState('all');
@@ -48,6 +49,11 @@ export const ExportView: React.FC = () => {
   );
   const [selectedVars, setSelectedVars] = useState<string[]>([]);
   const [selectedLivestockCats, setSelectedLivestockCats] = useState<string[]>([]);
+  const [wordBusy, setWordBusy] = useState(false);
+  const [wordFlowCharts, setWordFlowCharts] = useState(true);
+  const [wordCharts, setWordCharts] = useState(true);
+  const [wordCodebook, setWordCodebook] = useState(true);
+  const [wordRawAppendix, setWordRawAppendix] = useState(false);
 
   const responses =
     useLiveQuery(
@@ -282,11 +288,45 @@ export const ExportView: React.FC = () => {
     notify(`Exported ${gj.features.length} spatial feature(s) to ${fn}.`, 'success');
   };
 
+  const handleWordExport = async () => {
+    if (!can('exportData')) {
+      notify('Your role does not have permission to export data.', 'error');
+      return;
+    }
+    if (filteredResponses.length === 0) {
+      notify('No records available for the selected filters.', 'warning');
+      return;
+    }
+    setWordBusy(true);
+    try {
+      const summary = await downloadWordReport({
+        project: activeProject,
+        responses: filteredResponses,
+        geoUnits,
+        versions: scopedVersions,
+        language: settings.language,
+        anonymize,
+        includeFlowCharts: wordFlowCharts,
+        includeCharts: wordCharts,
+        includeCodebook: wordCodebook,
+        includeRawDataAppendix: wordRawAppendix,
+      });
+      notify(
+        `Downloaded ${summary.fileName} (${summary.recordCount} records, ${summary.flowchartCount} flow chart(s), ${summary.chartCount} chart(s)).`,
+        'success'
+      );
+    } catch (err) {
+      notify(`Word export failed: ${(err as Error).message}`, 'error');
+    } finally {
+      setWordBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Excel, CSV & GIS Export"
-        subtitle="Generates clean, complete Excel workbooks (.xlsx) locally via SheetJS — containing all collected data & real statistical sheets, with ZERO empty or meaningless tabs."
+        title="Word, Excel, CSV & GIS Export"
+        subtitle="Generate thesis-ready Word reports (.docx) with embedded flow charts & statistical charts, clean Excel workbooks (.xlsx), UTF-8 CSV, and QGIS GeoJSON — 100% offline."
         badge={`${filteredResponses.length} records · ${previewSheetNames.length} sheet(s)`}
       />
 
@@ -503,8 +543,58 @@ export const ExportView: React.FC = () => {
         </div>
       )}
 
+      {/* Word Report (.docx) Options */}
+      <div className="ka-card p-5 space-y-3 border-blue-200 dark:border-blue-900 bg-blue-50/30 dark:bg-blue-950/20">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold flex items-center gap-1.5 text-slate-900 dark:text-slate-100">
+              <FileText className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+              Word Analysis Report &amp; Flow Charts (.docx)
+            </h3>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+              सारा डेटा विश्लेषण, चार्ट और फ्लो-चार्ट एक ही Microsoft Word (.docx) फाइल में — Microsoft Word, LibreOffice और Google Docs के साथ 100% compatible।
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={wordBusy || filteredResponses.length === 0}
+            className="ka-btn-primary text-xs bg-blue-700 hover:bg-blue-800 border-blue-700 shrink-0"
+            onClick={handleWordExport}
+          >
+            <FileText className="w-4 h-4" />
+            {wordBusy ? 'Generating Word…' : 'Download Word Report (.docx)'}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <input type="checkbox" checked={wordFlowCharts} onChange={(e) => setWordFlowCharts(e.target.checked)} />
+            <span>Flow Charts (Workflow + Pipeline + Skip Logic)</span>
+          </label>
+          <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <input type="checkbox" checked={wordCharts} onChange={(e) => setWordCharts(e.target.checked)} />
+            <span>Statistical Charts (Bar, Hist, Multi, Rank, Matrix)</span>
+          </label>
+          <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <input type="checkbox" checked={wordCodebook} onChange={(e) => setWordCodebook(e.target.checked)} />
+            <span>Codebook &amp; Variable Dictionary</span>
+          </label>
+          <label className="flex items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+            <input type="checkbox" checked={wordRawAppendix} onChange={(e) => setWordRawAppendix(e.target.checked)} />
+            <span>Respondent Data Summary Table</span>
+          </label>
+        </div>
+      </div>
+
       {/* Download Buttons */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <button
+          type="button"
+          disabled={wordBusy || filteredResponses.length === 0}
+          className="ka-btn-primary py-3.5 text-sm bg-blue-700 hover:bg-blue-800 border-blue-700"
+          onClick={handleWordExport}
+        >
+          <FileText className="w-5 h-5" /> {wordBusy ? 'Building .docx…' : 'Word Report (.docx)'}
+        </button>
         <button type="button" className="ka-btn-primary py-3.5 text-sm" onClick={handleExcelExport}>
           <FileSpreadsheet className="w-5 h-5" /> Download Excel (.xlsx)
         </button>

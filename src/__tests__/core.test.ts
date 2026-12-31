@@ -1269,4 +1269,181 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
     expect(shouldDeleteLocalOnRemoteRemoval(false)).toBe(true);
     expect(shouldDeleteLocalOnRemoteRemoval(true)).toBe(false);
   });
+
+  it('builds a valid thesis-grade Word (.docx) analysis report with all Sitapur analytics and flowcharts', async () => {
+    const { Packer } = await import('docx');
+    const { buildResearchWordDocument } = await import('../lib/wordExport');
+    const { buildSitapurDairyWomenTemplate } = await import('../data/sitapurDairyWomenTemplate');
+    const tpl = buildSitapurDairyWomenTemplate();
+
+    const project: ResearchProject = {
+      id: 'proj_word_test',
+      code: 'SIT',
+      title: 'Sitapur Dairy Women Empowerment Study',
+      topic: 'Dairy & Women Empowerment',
+      objectives: 'Assess income control and empowerment.',
+      researchQuestions: '',
+      studyArea: 'Sitapur, UP',
+      methodology: 'Primary Field Survey',
+      researchPeriod: '2026',
+      dataCollectionPeriod: '2026',
+      dataType: 'primary',
+      samplingTechnique: 'purposive',
+      targetSampleSize: 100,
+      description: '',
+      status: 'active',
+      gpsEnabled: false,
+      anonymizeByDefault: false,
+      defaultLanguage: 'both',
+      hierarchyLevels: HIERARCHY_PRESETS.indian_admin.levels,
+      createdBy: 'owner',
+      createdAt: '2026-12-30T00:00:00Z',
+      updatedAt: '2026-12-30T00:00:00Z',
+    };
+
+    const responses: SurveyResponse[] = [
+      {
+        id: 'w1',
+        projectId: project.id,
+        surveyId: 'SIT-SV-0001',
+        respondentId: 'RP-0001',
+        householdId: 'SIT-SV-0001',
+        questionnaireId: tpl.questionnaire.id,
+        questionnaireVersionId: tpl.version.id,
+        versionNumber: 1,
+        geoPath: {},
+        surveyDate: '2026-12-30',
+        surveyTime: '10:00',
+        startedAt: '2026-12-30T09:50:00Z',
+        submittedAt: '2026-12-30T10:00:00Z',
+        durationSeconds: 600,
+        investigatorId: 'u1',
+        investigatorName: 'Amit',
+        createdBy: 'u1',
+        answers: {
+          respondent_name: 'Sunita Devi',
+          age_group: 'A',
+          education_level: 'D',
+          family_type: 'B',
+          land_availability: 'C',
+          cow_total_count: 3,
+          buffalo_count: 2,
+          total_milch_animals: 5,
+          daily_milk_production_l: 20,
+          monthly_dairy_net_income: 15000,
+          milk_selling_channels: ['A', 'B'],
+          milk_money_receiver: 'A',
+          bank_single_account: 'Yes',
+          milk_money_dbt: 'Yes',
+          income_spending_decision: 'A',
+          atm_mobile_banking_use: 'A',
+          savings_location: ['A', 'B'],
+          dairy_income_priority: ['A', 'B', 'C', 'D'],
+          decision_participation_matrix: { A: 'Yes', B: 'Yes', C: 'Yes' },
+          social_respect_change: 'A',
+          shg_or_dairy_member: 'Yes',
+        },
+        repeatingData: {},
+        attachments: [],
+        status: 'approved',
+        syncStatus: 'local',
+        syncVersion: 1,
+        updatedAt: '2026-12-30T10:00:00Z',
+      },
+      {
+        id: 'w2',
+        projectId: project.id,
+        surveyId: 'SIT-SV-0002',
+        respondentId: 'RP-0002',
+        householdId: 'SIT-SV-0002',
+        questionnaireId: tpl.questionnaire.id,
+        questionnaireVersionId: tpl.version.id,
+        versionNumber: 1,
+        geoPath: {},
+        surveyDate: '2026-12-30',
+        surveyTime: '10:30',
+        startedAt: '2026-12-30T10:20:00Z',
+        submittedAt: '2026-12-30T10:30:00Z',
+        durationSeconds: 600,
+        investigatorId: 'u1',
+        investigatorName: 'Amit',
+        createdBy: 'u1',
+        answers: {
+          respondent_name: 'Meera Devi',
+          age_group: 'B',
+          education_level: 'B',
+          family_type: 'A',
+          land_availability: 'B',
+          cow_total_count: 1,
+          buffalo_count: 1,
+          total_milch_animals: 2,
+          daily_milk_production_l: 8,
+          monthly_dairy_net_income: 5000,
+          milk_selling_channels: ['A'],
+          milk_money_receiver: 'C',
+          bank_single_account: 'No',
+          income_spending_decision: 'C',
+          atm_mobile_banking_use: 'C',
+          savings_location: ['C'],
+          dairy_income_priority: ['B', 'A', 'D', 'C'],
+          decision_participation_matrix: { A: 'Yes', B: 'No', C: 'No' },
+          social_respect_change: 'B',
+          shg_or_dairy_member: 'No',
+        },
+        repeatingData: {},
+        attachments: [],
+        status: 'submitted',
+        syncStatus: 'local',
+        syncVersion: 1,
+        updatedAt: '2026-12-30T10:30:00Z',
+      },
+    ];
+
+    const { doc, summary } = buildResearchWordDocument({
+      project,
+      responses,
+      geoUnits: [],
+      versions: [tpl.version],
+      language: 'both',
+      anonymize: true,
+      includeFlowCharts: true,
+      includeCharts: true,
+      includeCodebook: true,
+      includeRawDataAppendix: true,
+    });
+
+    expect(summary.fileName).toMatch(/^SIT_Analysis_Report_.*_ANON\.docx$/);
+    expect(summary.recordCount).toBe(2);
+    expect(summary.sectionsIncluded).toContain('Executive Summary');
+    expect(summary.sectionsIncluded).toContain('Research & Methodology Flow Charts');
+    expect(summary.sectionsIncluded).toContain('Descriptive Statistics');
+    expect(summary.sectionsIncluded).toContain('Frequency Distribution');
+    expect(summary.sectionsIncluded).toContain('Multiple-Choice Analysis');
+    expect(summary.sectionsIncluded).toContain('Ranking Analysis');
+    expect(summary.sectionsIncluded).toContain('Matrix / Grid Analysis');
+    expect(summary.sectionsIncluded).toContain('Women Empowerment Index (0–100)');
+    expect(summary.sectionsIncluded).toContain('Cross-Tabulation & Chi-Square');
+    expect(summary.sectionsIncluded).toContain('Codebook');
+    expect(summary.sectionsIncluded).toContain('Respondent Data Appendix');
+    // Must not falsely generate Data Quality warnings when geoUnits is empty
+    expect(summary.sectionsIncluded).not.toContain('Data Quality Report');
+
+    const buf = await Packer.toBuffer(doc);
+    // Valid OOXML PKZIP signature: "PK\x03\x04"
+    expect(buf[0]).toBe(0x50);
+    expect(buf[1]).toBe(0x4b);
+    expect(buf.byteLength).toBeGreaterThan(5000);
+
+    // Toggle off codebook & appendix cleanly
+    const slim = buildResearchWordDocument({
+      project,
+      responses,
+      versions: [tpl.version],
+      includeCodebook: false,
+      includeRawDataAppendix: false,
+    });
+    expect(slim.summary.sectionsIncluded).not.toContain('Codebook');
+    expect(slim.summary.sectionsIncluded).not.toContain('Respondent Data Appendix');
+  });
 });
+
