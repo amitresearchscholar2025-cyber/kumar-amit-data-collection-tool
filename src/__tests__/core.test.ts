@@ -1459,5 +1459,60 @@ describe('PDF Option Parsing & Narrative Prompt Fixes', () => {
       expect(w.howDone).toContain('100');
     }
   });
+
+  it('strictly shows ONLY villages linked to the selected Block code/id (no orphans, no leaks, skips empty levels)', async () => {
+    const {
+      filterGeoUnitsBySelectedAncestors,
+      filterDependentDropdownOptions,
+      getVillagesForBlock,
+    } = await import('../lib/logic');
+
+    const levels = [
+      { id: 'district', name: 'District' },
+      { id: 'block', name: 'Block' },
+      { id: 'gram_panchayat', name: 'Gram Panchayat' }, // empty intermediate level!
+      { id: 'village', name: 'Village' },
+    ];
+    const units = [
+      { id: 'blk_a', levelId: 'block', parentId: null, code: 'BLK-01', name: 'Mishrikh' },
+      { id: 'blk_b', levelId: 'block', parentId: null, code: 'BLK-02', name: 'Laharpur' },
+      { id: 'vil_1', levelId: 'village', parentId: 'blk_a', code: 'VIL-01', name: 'Rampur' },
+      { id: 'vil_2', levelId: 'village', parentId: 'BLK-01', code: 'VIL-02', name: 'Sitapur Khas' }, // code fallback
+      { id: 'vil_3', levelId: 'village', parentId: 'blk_b', code: 'VIL-03', name: 'Kamlapur' },
+      { id: 'vil_orphan', levelId: 'village', parentId: null, code: 'VIL-99', name: 'Unlinked Village' },
+    ];
+
+    // Before selecting a block -> MUST wait for Block (no dump of all villages!)
+    const waiting = filterGeoUnitsBySelectedAncestors(units, levels, 3, {});
+    expect(waiting.waitingForParentName).toBe('Block');
+    expect(waiting.candidates).toEqual([]);
+
+    // Block A selected -> ONLY Rampur & Sitapur Khas (excludes Laharpur's Kamlapur AND orphan!)
+    const forA = filterGeoUnitsBySelectedAncestors(units, levels, 3, { block: 'blk_a' });
+    expect(forA.waitingForParentName).toBeNull();
+    expect(forA.candidates.map((u) => u.name)).toEqual(['Rampur', 'Sitapur Khas']);
+
+    // Block B selected -> ONLY Kamlapur
+    const forB = filterGeoUnitsBySelectedAncestors(units, levels, 3, { block: 'blk_b' });
+    expect(forB.candidates.map((u) => u.name)).toEqual(['Kamlapur']);
+
+    // Dependent dropdown strictly matches normalized parentCode & hides unlinked options
+    const opts = [
+      { code: 'V1', label: 'Village 1', parentCode: 'blk-01' },
+      { code: 'V2', label: 'Village 2', parentCode: 'BLK-02' },
+      { code: 'V3', label: 'Unlinked' },
+    ];
+    expect(filterDependentDropdownOptions(opts, 'block_code', '').length).toBe(0);
+    expect(filterDependentDropdownOptions(opts, 'block_code', ' BLK-01 ').map((o) => o.code)).toEqual(['V1']);
+
+    // Filter dropdown helper for DataManagement / Export
+    const resps = [
+      { geoPath: { block: { name: 'Mishrikh', code: 'BLK-01' }, village: { name: 'Rampur', code: 'VIL-01' } } },
+      { geoPath: { block: { name: 'Laharpur', code: 'BLK-02' }, village: { name: 'Kamlapur', code: 'VIL-03' } } },
+    ];
+    expect(getVillagesForBlock(resps, 'BLK-01')).toEqual(['Rampur']);
+    expect(getVillagesForBlock(resps, 'Laharpur')).toEqual(['Kamlapur']);
+    expect(getVillagesForBlock(resps, 'all')).toEqual(['Kamlapur', 'Rampur']);
+  });
 });
 

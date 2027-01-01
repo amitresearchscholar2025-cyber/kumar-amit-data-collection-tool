@@ -18,6 +18,8 @@ import { downloadExcelWorkbook } from '../../lib/excelExport';
 import { resolveRecordConflict } from '../../lib/sync';
 import { ConfirmModal, Modal, NoProjectBanner, PageHeader, StatusBadge } from '../ui/Common';
 
+import { getVillagesForBlock } from '../../lib/logic';
+
 export const DataManagementView: React.FC = () => {
   const { activeProject, currentUser, can, setNav, setEditingResponseId, notify } = useApp();
   const [search, setSearch] = useState('');
@@ -61,10 +63,7 @@ export const DataManagementView: React.FC = () => {
     () => Array.from(new Set(responses.map((r) => r.geoPath?.block?.name).filter(Boolean) as string[])).sort(),
     [responses]
   );
-  const villages = useMemo(
-    () => Array.from(new Set(responses.map((r) => r.geoPath?.village?.name).filter(Boolean) as string[])).sort(),
-    [responses]
-  );
+  const villages = useMemo(() => getVillagesForBlock(responses, blockFilter), [responses, blockFilter]);
 
   const filtered = useMemo(() => {
     return responses
@@ -190,7 +189,14 @@ export const DataManagementView: React.FC = () => {
             <option value="approved">Approved</option>
             <option value="returned">Returned</option>
           </select>
-          <select className="ka-select text-xs md:col-span-2" value={blockFilter} onChange={(e) => setBlockFilter(e.target.value)}>
+          <select
+            className="ka-select text-xs md:col-span-2"
+            value={blockFilter}
+            onChange={(e) => {
+              setBlockFilter(e.target.value);
+              setVillageFilter('all');
+            }}
+          >
             <option value="all">All Blocks</option>
             {blocks.map((b) => <option key={b} value={b}>{b}</option>)}
           </select>

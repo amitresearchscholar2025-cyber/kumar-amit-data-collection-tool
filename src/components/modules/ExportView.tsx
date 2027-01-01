@@ -11,6 +11,7 @@ import {
   triggerFileDownload,
 } from '../../lib/excelExport';
 import { downloadWordReport } from '../../lib/wordExport';
+import { getVillagesForBlock } from '../../lib/logic';
 import { NoProjectBanner, PageHeader } from '../ui/Common';
 
 const SHEET_OPTIONS = [
@@ -126,8 +127,8 @@ export const ExportView: React.FC = () => {
     [formScopedResponses]
   );
   const villages = useMemo(
-    () => Array.from(new Set(formScopedResponses.map((r) => r.geoPath?.village?.name).filter(Boolean) as string[])).sort(),
-    [formScopedResponses]
+    () => getVillagesForBlock(formScopedResponses, blockFilter),
+    [formScopedResponses, blockFilter]
   );
 
   const scopedVersions = useMemo(() => {
@@ -364,7 +365,14 @@ export const ExportView: React.FC = () => {
           {blocks.length > 0 && (
             <div>
               <label className="ka-label">Filter by Block</label>
-              <select className="ka-select text-xs" value={blockFilter} onChange={(e) => setBlockFilter(e.target.value)}>
+              <select
+                className="ka-select text-xs"
+                value={blockFilter}
+                onChange={(e) => {
+                  setBlockFilter(e.target.value);
+                  setVillageFilter('all');
+                }}
+              >
                 <option value="all">All Blocks</option>
                 {blocks.map((b) => (
                   <option key={b} value={b}>

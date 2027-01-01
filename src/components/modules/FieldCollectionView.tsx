@@ -33,6 +33,8 @@ import type {
 import {
   evaluateCondition,
   evaluateFormula,
+  filterDependentDropdownOptions,
+  filterGeoUnitsBySelectedAncestors,
   formatLabel,
   getNextSequenceNumber,
   normalizeMultiChoiceArray,
@@ -1104,18 +1106,49 @@ export const FieldCollectionView: React.FC = () => {
           );
         })()}
 
-        {q.type === 'dropdown' && (
-          <select className="ka-select" value={String(val ?? '')} onChange={(e) => setVal(e.target.value)}>
-            <option value="">Select an option…</option>
-            {(q.options || [])
-              .filter((o) => !q.parentDropdownVariable || !o.parentCode || o.parentCode === String(computedAnswers[q.parentDropdownVariable] ?? ''))
-              .map((opt) => (
+        {q.type === 'dropdown' && (() => {
+          const parentVal = q.parentDropdownVariable ? computedAnswers[q.parentDropdownVariable] : undefined;
+          const parentBlank = Boolean(q.parentDropdownVariable) && !String(parentVal ?? '').trim();
+          const filteredOpts = filterDependentDropdownOptions(q.options || [], q.parentDropdownVariable, parentVal);
+          const parentQ = q.parentDropdownVariable
+            ? formVersion.questions.find((pq) => pq.variableName === q.parentDropdownVariable)
+            : undefined;
+          return (
+            <select
+              className="ka-select"
+              value={String(val ?? '')}
+              disabled={parentBlank}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setVal(nextVal);
+                // Clear any dependent child dropdown answers linked to this question (e.g. Village when Block changes)
+                const children = formVersion.questions.filter((cq) => cq.parentDropdownVariable === q.variableName);
+                if (children.length > 0) {
+                  setAnswers((prev) => {
+                    const updated = { ...prev, [q.variableName]: nextVal };
+                    for (const child of children) {
+                      delete updated[child.variableName];
+                    }
+                    return updated;
+                  });
+                }
+              }}
+            >
+              <option value="">
+                {parentBlank
+                  ? `Select ${parentQ ? formatLabel(parentQ.label, parentQ.labelHi, settings.language) : q.parentDropdownVariable} first…`
+                  : filteredOpts.length === 0 && q.parentDropdownVariable
+                  ? 'No options linked to selected code'
+                  : 'Select an option…'}
+              </option>
+              {filteredOpts.map((opt) => (
                 <option key={opt.code} value={opt.code}>
                   {formatLabel(opt.label, opt.labelHi, settings.language)}
                 </option>
               ))}
-          </select>
-        )}
+            </select>
+          );
+        })()}
 
         {(q.type === 'rating_scale' || q.type === 'linear_scale') && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1357,21 +1390,42 @@ export const FieldCollectionView: React.FC = () => {
             <label className="ka-label">Geographical Location Hierarchy</label>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {levels.map((lvl, idx) => {
-                const parentLvl = idx > 0 ? levels[idx - 1] : null;
-                const parentSelectedId = parentLvl ? selectedGeoIds[parentLvl.id] : undefined;
-                const candidates = geoUnits.filter(
-                  (u) => u.levelId === lvl.id && (!parentSelectedId || !u.parentId || u.parentId === parentSelectedId)
+                const levelHasAnyUnits = geoUnits.some((u) => u.levelId === lvl.id);
+                if (!levelHasAnyUnits) return null;
+                const { candidates, waitingForParentName } = filterGeoUnitsBySelectedAncestors(
+                  geoUnits,
+                  levels,
+                  idx,
+                  selectedGeoIds
                 );
-                if (candidates.length === 0) return null;
+                const selectedVal = selectedGeoIds[lvl.id] || '';
+                const isWaiting = Boolean(waitingForParentName);
                 return (
                   <div key={lvl.id}>
                     <span className="text-[11px] text-slate-500 block mb-0.5">{lvl.name}</span>
                     <select
                       className="ka-select text-xs py-1.5"
-                      value={selectedGeoIds[lvl.id] || ''}
-                      onChange={(e) => setSelectedGeoIds((prev) => ({ ...prev, [lvl.id]: e.target.value }))}
+                      value={selectedVal}
+                      disabled={isWaiting}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setSelectedGeoIds((prev) => {
+                          const updated: Record<string, string> = { ...prev, [lvl.id]: nextId };
+                          // Clear all lower-level selections (e.g. Village) when parent (e.g. Block) changes
+                          for (let d = idx + 1; d < levels.length; d++) {
+                            delete updated[levels[d].id];
+                          }
+                          return updated;
+                        });
+                      }}
                     >
-                      <option value="">Select {lvl.name}…</option>
+                      <option value="">
+                        {isWaiting
+                          ? `Select ${waitingForParentName} first…`
+                          : candidates.length === 0
+                          ? `No ${lvl.name} linked to selected code`
+                          : `Select ${lvl.name}…`}
+                      </option>
                       {candidates.map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.name} ({u.code})

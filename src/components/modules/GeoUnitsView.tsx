@@ -21,11 +21,13 @@ import { HIERARCHY_PRESETS } from '../../data/presets';
 import { generateId } from '../../lib/security';
 import { downloadGeoUnitTemplateExcel, parseGeoUnitsFromExcel } from '../../lib/excelExport';
 import { ConfirmModal, Modal, NoProjectBanner, PageHeader } from '../ui/Common';
+import { normalizeGeoCode } from '../../lib/logic';
 
 export const GeoUnitsView: React.FC = () => {
   const { activeProject, users, settings, notify, setNav } = useApp();
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<string>('all');
+  const [blockFilter, setBlockFilter] = useState<string>('all');
   const [tab, setTab] = useState<'units' | 'hierarchy'>('units');
 
   const [unitModal, setUnitModal] = useState(false);
@@ -77,8 +79,31 @@ export const GeoUnitsView: React.FC = () => {
   }
 
   const levels = [...activeProject.hierarchyLevels].sort((a, b) => a.order - b.order);
+  const blockUnits = geoUnits
+    .filter((u) => u.levelId === 'block' || u.levelId.toLowerCase().includes('block'))
+    .sort((a, b) => a.code.localeCompare(b.code) || a.name.localeCompare(b.name));
+
+  const belongsToFilteredBlock = (u: GeoUnit): boolean => {
+    if (blockFilter === 'all') return true;
+    const target = unitMap.get(blockFilter);
+    const targetCode = normalizeGeoCode(target?.code);
+    if (u.id === blockFilter || (targetCode && normalizeGeoCode(u.code) === targetCode)) return true;
+    const visited = new Set<string>();
+    let currParent = u.parentId || null;
+    while (currParent && !visited.has(currParent)) {
+      visited.add(currParent);
+      if (currParent === blockFilter) return true;
+      const p = unitMap.get(currParent);
+      if (!p) return Boolean(targetCode && normalizeGeoCode(currParent) === targetCode);
+      if (targetCode && normalizeGeoCode(p.code) === targetCode) return true;
+      currParent = p.parentId || null;
+    }
+    return false;
+  };
+
   const filteredUnits = geoUnits
     .filter((u) => (levelFilter === 'all' ? true : u.levelId === levelFilter))
+    .filter(belongsToFilteredBlock)
     .filter((u) => {
       if (!search.trim()) return true;
       const q = search.toLowerCase();
@@ -184,20 +209,28 @@ export const GeoUnitsView: React.FC = () => {
       }
       const now = new Date().toISOString();
       const byCode = new Map<string, string>();
-      for (const existing of geoUnits) byCode.set(existing.code, existing.id);
+      for (const existing of geoUnits) byCode.set(normalizeGeoCode(existing.code), existing.id);
 
-      const newUnits: GeoUnit[] = [];
-      for (const r of rows) {
+      // Pass 1: assign stable IDs for every row regardless of row order in Excel
+      const resolvedIds = rows.map((r) => {
+        const normCode = normalizeGeoCode(r.code);
+        const existingId = byCode.get(normCode);
+        const id = existingId || generateId('geo');
+        byCode.set(normCode, id);
+        return id;
+      });
+
+      // Pass 2: link parentId strictly using normalized Parent_Code (works even if village precedes block!)
+      const newUnits: GeoUnit[] = rows.map((r, i) => {
         const lvl = levels.find((l) => l.id === r.levelId || l.name.toLowerCase() === r.levelId) || levels[levels.length - 1];
-        const id = byCode.get(r.code) || generateId('geo');
-        byCode.set(r.code, id);
-        newUnits.push({
-          id,
+        const normParent = normalizeGeoCode(r.parentCode);
+        return {
+          id: resolvedIds[i],
           projectId: activeProject.id,
           levelId: lvl.id,
           levelOrder: lvl.order,
-          parentId: r.parentCode ? byCode.get(r.parentCode) || null : null,
-          code: r.code,
+          parentId: normParent ? byCode.get(normParent) || null : null,
+          code: r.code.trim(),
           name: r.name,
           nameHi: r.nameHi,
           lat: r.lat,
@@ -206,8 +239,8 @@ export const GeoUnitsView: React.FC = () => {
           assignedInvestigatorIds: [],
           createdAt: now,
           updatedAt: now,
-        });
-      }
+        };
+      });
       await db.geoUnits.bulkPut(newUnits);
       notify(`Imported ${newUnits.length} geographical unit(s) from Excel.`, 'success');
     } catch (err) {
@@ -458,6 +491,16 @@ export const GeoUnitsView: React.FC = () => {
                 </option>
               ))}
             </select>
+            {blockUnits.length > 0 && (
+              <select className="ka-select sm:w-56" value={blockFilter} onChange={(e) => setBlockFilter(e.target.value)}>
+                <option value="all">All Blocks ({blockUnits.length})</option>
+                {blockUnits.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="ka-card overflow-hidden">

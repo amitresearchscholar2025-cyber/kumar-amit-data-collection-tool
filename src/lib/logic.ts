@@ -495,3 +495,126 @@ export function findDuplicateRespondentGroups<
     duplicateIdCount: groups.length,
   };
 }
+
+export function normalizeGeoCode(value: string | undefined | null): string {
+  return String(value ?? '').trim().toUpperCase();
+}
+
+export interface MinimalGeoUnit {
+  id: string;
+  levelId: string;
+  parentId?: string | null;
+  code: string;
+  name: string;
+}
+
+export interface MinimalGeoLevel {
+  id: string;
+  name: string;
+}
+
+/**
+ * Strictly filters child geographical units (e.g. Villages) so ONLY units
+ * belonging to the selected ancestor (e.g. Block code/id) are shown.
+ * - Walks parentId links up through any skipped intermediate levels (e.g. empty Gram Panchayat).
+ * - Excludes orphan units with no parentId whenever an ancestor level has units.
+ * - Returns waitingForParentName when an ancestor has units but isn't selected yet.
+ */
+export function filterGeoUnitsBySelectedAncestors<T extends MinimalGeoUnit>(
+  allUnits: T[],
+  orderedLevels: MinimalGeoLevel[],
+  levelIdx: number,
+  selectedGeoIds: Record<string, string>
+): { candidates: T[]; waitingForParentName: string | null } {
+  const level = orderedLevels[levelIdx];
+  if (!level) return { candidates: [], waitingForParentName: null };
+
+  const levelUnits = allUnits.filter((u) => u.levelId === level.id);
+  if (levelUnits.length === 0) return { candidates: [], waitingForParentName: null };
+
+  // Find the nearest ancestor level that actually has units configured in this project
+  let ancestorLvl: MinimalGeoLevel | null = null;
+  for (let i = levelIdx - 1; i >= 0; i--) {
+    const candidateLvl = orderedLevels[i];
+    if (allUnits.some((u) => u.levelId === candidateLvl.id)) {
+      ancestorLvl = candidateLvl;
+      break;
+    }
+  }
+
+  if (!ancestorLvl) {
+    return { candidates: levelUnits, waitingForParentName: null };
+  }
+
+  const selectedAncestorId = selectedGeoIds[ancestorLvl.id];
+  if (!selectedAncestorId) {
+    return { candidates: [], waitingForParentName: ancestorLvl.name };
+  }
+
+  const unitById = new Map(allUnits.map((u) => [u.id, u]));
+  const selectedAncestor = unitById.get(selectedAncestorId);
+  const selectedCodeNorm = normalizeGeoCode(selectedAncestor?.code);
+
+  const belongsToSelectedAncestor = (unit: T): boolean => {
+    const visited = new Set<string>();
+    let currParentId = unit.parentId || null;
+    while (currParentId && !visited.has(currParentId)) {
+      visited.add(currParentId);
+      if (currParentId === selectedAncestorId) return true;
+      const parentUnit = unitById.get(currParentId);
+      if (!parentUnit) {
+        // Fallback if parentId stored a block code instead of internal id
+        return Boolean(selectedCodeNorm && normalizeGeoCode(currParentId) === selectedCodeNorm);
+      }
+      if (selectedCodeNorm && normalizeGeoCode(parentUnit.code) === selectedCodeNorm) return true;
+      currParentId = parentUnit.parentId || null;
+    }
+    return false;
+  };
+
+  return {
+    candidates: levelUnits.filter(belongsToSelectedAncestor),
+    waitingForParentName: null,
+  };
+}
+
+/**
+ * Strictly filters dependent dropdown options (e.g. Village dropdown linked to Block Code).
+ * - When parent value is blank, returns [] so the user selects the parent first.
+ * - Excludes unlinked options with empty parentCode so other blocks' villages never leak in.
+ */
+export function filterDependentDropdownOptions<T extends { parentCode?: string }>(
+  options: T[],
+  parentDropdownVariable: string | undefined,
+  parentValue: unknown
+): T[] {
+  if (!parentDropdownVariable) return options;
+  const parentNorm = normalizeGeoCode(parentValue === null || parentValue === undefined ? '' : String(parentValue));
+  if (!parentNorm) return [];
+  return options.filter((o) => {
+    const optParentNorm = normalizeGeoCode(o.parentCode);
+    return Boolean(optParentNorm && optParentNorm === parentNorm);
+  });
+}
+
+/**
+ * Returns sorted unique village names strictly belonging to the selected block name/code.
+ */
+export function getVillagesForBlock(
+  responses: Array<{ geoPath?: Record<string, { name?: string; code?: string } | undefined> }>,
+  blockFilter: string
+): string[] {
+  const normBlock = normalizeGeoCode(blockFilter);
+  const scoped =
+    !blockFilter || blockFilter === 'all'
+      ? responses
+      : responses.filter((r) => {
+          const blk = r.geoPath?.block;
+          if (!blk) return false;
+          return normalizeGeoCode(blk.name) === normBlock || normalizeGeoCode(blk.code) === normBlock;
+        });
+  return Array.from(
+    new Set(scoped.map((r) => r.geoPath?.village?.name).filter((n): n is string => Boolean(n && n.trim())))
+  ).sort();
+}
+
